@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::address_book::{show_address_book, BookSelection, BookTab};
+use crate::orgbro::print_orgbro_label;
 use crate::outlook::OutlookContact;
 use crate::settings::{load_settings, save_settings, AppSettings};
 use crate::theme::*;
-use crate::usb::{discover_printers, query_printer, send_zpl, PrinterStatus};
+use crate::usb::{discover_all_printers, send_zpl, PrinterKind, PrinterStatus};
 use crate::win32::*;
 use crate::zpl::{
     build_layout, normalize_lines, render_zpl, Alignment, FontFamily, FontSizePreset, LabelLayout,
@@ -39,11 +40,11 @@ const ID_BTN_PRINT: usize = 117;
 const ID_BTN_CLEAR: usize = 118;
 const ID_BTN_COPY_ZPL: usize = 119;
 const ID_BTN_REFRESH: usize = 120;
+const ID_COMBO_PRINTER: usize = 121;
 
 enum BgEvent {
     ProbeDone {
-        printer: Option<PrinterStatus>,
-        message: String,
+        printers: Vec<PrinterStatus>,
     },
     PrintDone {
         ok: bool,
@@ -64,16 +65,17 @@ struct AppState {
     settings: AppSettings,
     outlook_cache: Vec<OutlookContact>,
     outlook_loaded: bool,
-    printer: Option<PrinterStatus>,
+    printers: Vec<PrinterStatus>,
+    selected_printer_idx: usize,
     probing: bool,
     printing: bool,
-    header_text: String,
     header_dot: DotState,
     footer_text: String,
     footer_is_error: bool,
     events: Arc<Mutex<VecDeque<BgEvent>>>,
 
     // Controls
+    combo_printer: HWND,
     lbl_recipient: HWND,
     btn_addr_book: HWND,
     btn_outlook: HWND,
@@ -139,6 +141,41 @@ impl AppState {
         self.font_small = create_segoe_font(self.dpi, 13, FW_NORMAL);
     }
 
+    fn active_printer(&self) -> Option<&PrinterStatus> {
+        self.printers.get(self.selected_printer_idx)
+    }
+
+    fn populate_printers_combo(&self) {
+        unsafe {
+            SendMessageW(self.combo_printer, CB_RESETCONTENT, 0, 0);
+            if self.probing {
+                let w = to_wide("Scanning for Zebra and ORGBRO USB printers...");
+                SendMessageW(self.combo_printer, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+                SendMessageW(self.combo_printer, CB_SETCURSEL, 0, 0);
+                EnableWindow(self.combo_printer, 0);
+                return;
+            }
+            if self.printers.is_empty() {
+                let w = to_wide("No Zebra or ORGBRO USB printer found");
+                SendMessageW(self.combo_printer, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+                SendMessageW(self.combo_printer, CB_SETCURSEL, 0, 0);
+                EnableWindow(self.combo_printer, 0);
+                return;
+            }
+            for p in &self.printers {
+                let w = to_wide(&p.dropdown_label());
+                SendMessageW(self.combo_printer, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+            }
+            SendMessageW(
+                self.combo_printer,
+                CB_SETCURSEL,
+                self.selected_printer_idx.min(self.printers.len() - 1),
+                0,
+            );
+            EnableWindow(self.combo_printer, 1);
+        }
+    }
+
     fn apply_fonts_to_controls(&self) {
         let regular = [
             self.btn_addr_book,
@@ -162,6 +199,7 @@ impl AppState {
             self.btn_refresh,
         ];
         let bold = [
+            self.combo_printer,
             self.lbl_recipient,
             self.lbl_size,
             self.lbl_orient,
@@ -269,7 +307,7 @@ impl AppState {
             .unwrap_or(1)
             .clamp(1, 99);
 
-        let (dpi, head_w, det_len) = match &self.printer {
+        let (dpi, head_w, det_len) = match self.active_printer() {
             Some(p) => (p.dpi, p.print_width_dots, p.label_length_dots),
             None => (203, 832, 1252),
         };
@@ -319,16 +357,18 @@ impl AppState {
 
     fn update_button_states(&self) {
         let has_text = !normalize_lines(&get_window_text(self.edit_recipient)).is_empty();
-        let can_print = self.printer.is_some() && !self.printing && !self.probing && has_text;
+        let active = self.active_printer();
+        let can_print = active.is_some() && !self.printing && !self.probing && has_text;
+        let is_zpl_printer = active.map(|p| p.kind == PrinterKind::ZebraZpl).unwrap_or(true);
         let family_idx =
             unsafe { SendMessageW(self.combo_font_family, CB_GETCURSEL, 0, 0).max(0) as usize };
-        let is_truetype = !FontFamily::from_index(family_idx).is_native_zpl();
+        let allow_styles = !is_zpl_printer || !FontFamily::from_index(family_idx).is_native_zpl();
         unsafe {
             EnableWindow(self.btn_print, if can_print { 1 } else { 0 });
             EnableWindow(self.btn_refresh, if self.probing || self.printing { 0 } else { 1 });
-            EnableWindow(self.btn_copy_zpl, if has_text { 1 } else { 0 });
-            EnableWindow(self.check_bold, if is_truetype { 1 } else { 0 });
-            EnableWindow(self.check_italic, if is_truetype { 1 } else { 0 });
+            EnableWindow(self.btn_copy_zpl, if has_text && is_zpl_printer { 1 } else { 0 });
+            EnableWindow(self.check_bold, if allow_styles { 1 } else { 0 });
+            EnableWindow(self.check_italic, if allow_styles { 1 } else { 0 });
             InvalidateRect(self.btn_print, ptr::null(), 0);
             InvalidateRect(self.btn_refresh, ptr::null(), 0);
             InvalidateRect(self.btn_copy_zpl, ptr::null(), 0);
@@ -375,44 +415,17 @@ impl AppState {
             return;
         }
         self.probing = true;
-        self.header_text = "Checking for Zebra USB printer...".to_string();
         self.header_dot = DotState::BusyOrWarn;
+        self.populate_printers_combo();
         self.update_button_states();
         self.invalidate_header();
 
         let hwnd_raw = self.hwnd as usize;
         let events = Arc::clone(&self.events);
         thread::spawn(move || {
-            let devices = discover_printers();
-            let ev = if let Some(dev) = devices.first() {
-                match query_printer(&dev.path) {
-                    Ok(status) => {
-                        let summary = format!(
-                            "Zebra {}  |  {}  ({:.1}\" x {:.1}\", {} dpi)",
-                            status.model,
-                            status.state_summary(),
-                            status.media_width_in(),
-                            status.media_length_in(),
-                            status.dpi
-                        );
-                        BgEvent::ProbeDone {
-                            printer: Some(status),
-                            message: summary,
-                        }
-                    }
-                    Err(err) => BgEvent::ProbeDone {
-                        printer: None,
-                        message: format!("USB printer found, but could not query: {err}"),
-                    },
-                }
-            } else {
-                BgEvent::ProbeDone {
-                    printer: None,
-                    message: "No Zebra USB printer found. Check power and USB cable.".to_string(),
-                }
-            };
+            let printers = discover_all_printers();
             if let Ok(mut q) = events.lock() {
-                q.push_back(ev);
+                q.push_back(BgEvent::ProbeDone { printers });
             }
             unsafe {
                 PostMessageW(hwnd_raw as HWND, WM_APP_BG_EVENT, 0, 0);
@@ -424,7 +437,7 @@ impl AppState {
         if self.printing || self.probing {
             return;
         }
-        let Some(printer) = self.printer.clone() else {
+        let Some(printer) = self.active_printer().cloned() else {
             self.set_footer("No printer connected. Click Refresh to retry.", true);
             return;
         };
@@ -440,21 +453,28 @@ impl AppState {
         self.populate_recent_combo();
 
         let layout = build_layout(&req);
-        let zpl = render_zpl(&layout, req.copies);
         let copies = req.copies;
         let model = printer.model.clone();
         let path = printer.path.clone();
+        let kind = printer.kind;
 
         self.printing = true;
         self.header_dot = DotState::BusyOrWarn;
-        self.set_footer("Sending label to Zebra...", false);
+        self.set_footer(&format!("Sending label to {model}..."), false);
         self.update_button_states();
         self.invalidate_header();
 
         let hwnd_raw = self.hwnd as usize;
         let events = Arc::clone(&self.events);
         thread::spawn(move || {
-            let ev = match send_zpl(&path, &zpl) {
+            let res = match kind {
+                PrinterKind::ZebraZpl => {
+                    let zpl = render_zpl(&layout, copies);
+                    send_zpl(&path, &zpl)
+                }
+                PrinterKind::OrgbroX3 => print_orgbro_label(&path, &layout, copies),
+            };
+            let ev = match res {
                 Ok(_) => {
                     let noun = if copies == 1 { "label" } else { "labels" };
                     BgEvent::PrintDone {
@@ -531,7 +551,17 @@ impl AppState {
             right: w,
             bottom: header_h,
         };
+        let combo_printer_x = self.scale(38);
+        let combo_printer_w = (w - combo_printer_x - pad - refresh_w - gap).max(self.scale(220));
         unsafe {
+            MoveWindow(
+                self.combo_printer,
+                combo_printer_x,
+                (header_h - self.scale(28)) / 2,
+                combo_printer_w,
+                self.scale(220),
+                1,
+            );
             MoveWindow(
                 self.btn_refresh,
                 w - pad - refresh_w,
@@ -788,25 +818,6 @@ impl AppState {
         SelectObject(hdc, old_p);
         SelectObject(hdc, old_br);
         DeleteObject(dot_br);
-
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, COL_TEXT);
-        let old_font = SelectObject(hdc, self.font_bold);
-        let mut text_rc = RECT {
-            left: dot_x + dot_d + self.scale(10),
-            top: rc.top,
-            right: rc.right - self.scale(120),
-            bottom: rc.bottom,
-        };
-        let wide = to_wide(&self.header_text);
-        DrawTextW(
-            hdc,
-            wide.as_ptr(),
-            -1,
-            &mut text_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-        );
-        SelectObject(hdc, old_font);
     }
 
     unsafe fn paint_preview_title(&self, hdc: HDC, layout: &LabelLayout) {
@@ -952,12 +963,17 @@ impl AppState {
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, rgb(15, 23, 42));
         let face = to_wide(layout.font_family.win32_face_name());
-        let weight = if layout.font_family.is_native_zpl() || layout.font_bold {
+        let is_zpl_printer = self
+            .active_printer()
+            .map(|p| p.kind == PrinterKind::ZebraZpl)
+            .unwrap_or(true);
+        let native_zpl_only = is_zpl_printer && layout.font_family.is_native_zpl();
+        let weight = if native_zpl_only || layout.font_bold {
             FW_BOLD
         } else {
             FW_NORMAL
         };
-        let italic = if !layout.font_family.is_native_zpl() && layout.font_italic {
+        let italic = if !native_zpl_only && layout.font_italic {
             1
         } else {
             0
@@ -1047,6 +1063,15 @@ impl Drop for AppState {
 
 unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
     let hwnd = state.hwnd;
+    state.combo_printer = create_child(
+        0,
+        "COMBOBOX",
+        "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        hwnd,
+        ID_COMBO_PRINTER,
+        hinst,
+    );
     state.lbl_recipient = create_child(
         0,
         "STATIC",
@@ -1449,15 +1474,16 @@ unsafe extern "system" fn wnd_proc(
                 settings: load_settings(),
                 outlook_cache: Vec::new(),
                 outlook_loaded: false,
-                printer: None,
+                printers: Vec::new(),
+                selected_printer_idx: 0,
                 probing: false,
                 printing: false,
-                header_text: "Checking for Zebra USB printer...".to_string(),
                 header_dot: DotState::BusyOrWarn,
-                footer_text: "Shortcut: Ctrl+Enter or Ctrl+P to print, F5 to refresh printer."
+                footer_text: "Shortcut: Ctrl+Enter or Ctrl+P to print, F5 to refresh printers."
                     .to_string(),
                 footer_is_error: false,
                 events: Arc::new(Mutex::new(VecDeque::new())),
+                combo_printer: ptr::null_mut(),
                 lbl_recipient: ptr::null_mut(),
                 btn_addr_book: ptr::null_mut(),
                 btn_outlook: ptr::null_mut(),
@@ -1621,6 +1647,20 @@ unsafe extern "system" fn wnd_proc(
                         save_settings(&st.settings);
                         st.invalidate_preview();
                     }
+                    (ID_COMBO_PRINTER, CBN_SELCHANGE) => {
+                        let idx = SendMessageW(st.combo_printer, CB_GETCURSEL, 0, 0).max(0) as usize;
+                        if idx < st.printers.len() {
+                            st.selected_printer_idx = idx;
+                            st.header_dot = match st.active_printer() {
+                                Some(p) if p.is_ready() => DotState::Ready,
+                                Some(_) => DotState::BusyOrWarn,
+                                None => DotState::Error,
+                            };
+                            st.update_button_states();
+                            st.invalidate_header();
+                            st.invalidate_preview();
+                        }
+                    }
                     (ID_COMBO_SIZE, CBN_SELCHANGE)
                     | (ID_COMBO_ORIENT, CBN_SELCHANGE)
                     | (ID_COMBO_FONT_FAMILY, CBN_SELCHANGE)
@@ -1747,22 +1787,26 @@ unsafe extern "system" fn wnd_proc(
                 };
                 for ev in pending {
                     match ev {
-                        BgEvent::ProbeDone { printer, message } => {
+                        BgEvent::ProbeDone { printers } => {
+                            let prev_path = st.active_printer().map(|p| p.path.clone());
                             st.probing = false;
-                            st.header_dot = match &printer {
+                            st.printers = printers;
+                            st.selected_printer_idx = prev_path
+                                .and_then(|pp| st.printers.iter().position(|p| p.path == pp))
+                                .unwrap_or(0);
+                            st.header_dot = match st.active_printer() {
                                 Some(p) if p.is_ready() => DotState::Ready,
                                 Some(_) => DotState::BusyOrWarn,
                                 None => DotState::Error,
                             };
-                            st.printer = printer;
-                            st.header_text = message;
+                            st.populate_printers_combo();
                             st.update_button_states();
                             st.invalidate_header();
                             st.invalidate_preview();
                         }
                         BgEvent::PrintDone { ok, message } => {
                             st.printing = false;
-                            st.header_dot = match &st.printer {
+                            st.header_dot = match st.active_printer() {
                                 Some(p) if p.is_ready() => DotState::Ready,
                                 Some(_) => DotState::BusyOrWarn,
                                 None => DotState::Error,

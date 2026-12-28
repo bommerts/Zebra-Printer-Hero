@@ -317,6 +317,41 @@ pub struct GUID {
     pub data4: [u8; 8],
 }
 
+pub const PURGE_TXABORT: DWORD = 0x0001;
+pub const PURGE_RXABORT: DWORD = 0x0002;
+pub const PURGE_TXCLEAR: DWORD = 0x0004;
+pub const PURGE_RXCLEAR: DWORD = 0x0008;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DCB {
+    pub DCBlength: DWORD,
+    pub BaudRate: DWORD,
+    pub fBits: DWORD,
+    pub wReserved: WORD,
+    pub XonLim: WORD,
+    pub XoffLim: WORD,
+    pub ByteSize: BYTE,
+    pub Parity: BYTE,
+    pub StopBits: BYTE,
+    pub XonChar: i8,
+    pub XoffChar: i8,
+    pub ErrorChar: i8,
+    pub EofChar: i8,
+    pub EvtChar: i8,
+    pub wReserved1: WORD,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct COMMTIMEOUTS {
+    pub ReadIntervalTimeout: DWORD,
+    pub ReadTotalTimeoutMultiplier: DWORD,
+    pub ReadTotalTimeoutConstant: DWORD,
+    pub WriteTotalTimeoutMultiplier: DWORD,
+    pub WriteTotalTimeoutConstant: DWORD,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct POINT {
@@ -659,6 +694,10 @@ extern "system" {
     ) -> BOOL;
     pub fn CancelIo(hFile: HANDLE) -> BOOL;
     pub fn ResetEvent(hEvent: HANDLE) -> BOOL;
+    pub fn GetCommState(hFile: HANDLE, lpDCB: *mut DCB) -> BOOL;
+    pub fn SetCommState(hFile: HANDLE, lpDCB: *mut DCB) -> BOOL;
+    pub fn SetCommTimeouts(hFile: HANDLE, lpCommTimeouts: *const COMMTIMEOUTS) -> BOOL;
+    pub fn PurgeComm(hFile: HANDLE, dwFlags: DWORD) -> BOOL;
 
     pub fn SetupDiGetClassDevsW(
         ClassGuid: *const GUID,

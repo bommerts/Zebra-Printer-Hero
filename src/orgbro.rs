@@ -1,0 +1,410 @@
+use std::ffi::c_void;
+use std::mem;
+use std::ptr;
+use std::thread;
+use std::time::Duration;
+
+use crate::usb::{PrinterKind, PrinterStatus};
+use crate::win32::*;
+use crate::zpl::{render_layout_monochrome, rotate_90_cw, LabelLayout, Orientation};
+
+/// GUID_DEVINTERFACE_COMPORT: {86E0D1E0-8089-11D0-9CE4-08003E301F73}
+const GUID_DEVINTERFACE_COMPORT: GUID = GUID {
+    data1: 0x86E0_D1E0,
+    data2: 0x8089,
+    data3: 0x11D0,
+    data4: [0x9C, 0xE4, 0x08, 0x00, 0x3E, 0x30, 0x1F, 0x73],
+};
+
+/// ORGBRO X3 verified hardware parameters (300 dpi, 72 mm / 864 dots across head).
+pub const ORGBRO_X3_DPI: u32 = 300;
+pub const ORGBRO_X3_HEAD_DOTS: usize = 864;
+pub const ORGBRO_X3_ROW_BYTES: usize = ORGBRO_X3_HEAD_DOTS / 8; // 108 bytes/row
+const ORGBRO_ROWS_PER_FRAME: usize = 4; // 432 bytes per 0x00 raster frame
+const ORGBRO_WRITE_CHUNK: usize = 240;
+const ORGBRO_POST_FEED_STEPS: u16 = 160;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgbroDevice {
+    pub path: String,
+    pub serial: String,
+}
+
+/// Discovers attached ORGBRO USB CDC serial printers (YICHIP FS USB, VID_0483&PID_5720).
+pub fn discover_orgbro_printers() -> Vec<OrgbroDevice> {
+    let mut devices = Vec::new();
+    unsafe {
+        let dev_info = SetupDiGetClassDevsW(
+            &GUID_DEVINTERFACE_COMPORT,
+            ptr::null(),
+            ptr::null_mut(),
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        );
+        if dev_info.is_null() || dev_info == INVALID_HANDLE_VALUE {
+            return devices;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut iface_data = SP_DEVICE_INTERFACE_DATA {
+                cbSize: mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                InterfaceClassGuid: GUID_DEVINTERFACE_COMPORT,
+                Flags: 0,
+                Reserved: 0,
+            };
+            if SetupDiEnumDeviceInterfaces(
+                dev_info,
+                ptr::null_mut(),
+                &GUID_DEVINTERFACE_COMPORT,
+                index,
+                &mut iface_data,
+            ) == 0
+            {
+                break;
+            }
+            index += 1;
+
+            let mut required_size = 0u32;
+            SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &mut iface_data,
+                ptr::null_mut(),
+                0,
+                &mut required_size,
+                ptr::null_mut(),
+            );
+            if GetLastError() != ERROR_INSUFFICIENT_BUFFER || required_size < 8 {
+                continue;
+            }
+
+            let mut buf = vec![0u8; required_size as usize];
+            let cb_size: u32 = if mem::size_of::<usize>() == 8 { 8 } else { 6 };
+            ptr::copy_nonoverlapping(cb_size.to_ne_bytes().as_ptr(), buf.as_mut_ptr(), 4);
+
+            if SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &mut iface_data,
+                buf.as_mut_ptr() as *mut c_void,
+                required_size,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            ) == 0
+            {
+                continue;
+            }
+
+            let wide_bytes = &buf[4..];
+            let mut wide = Vec::with_capacity(wide_bytes.len() / 2);
+            for chunk in wide_bytes.chunks_exact(2) {
+                wide.push(u16::from_ne_bytes([chunk[0], chunk[1]]));
+            }
+            let path = from_wide_slice(&wide);
+            let lower = path.to_ascii_lowercase();
+            // Match YICHIP FS USB serial device used by ORGBRO X3 (VID_0483&PID_5720)
+            if !lower.contains("vid_0483&pid_5720") {
+                continue;
+            }
+            let parts: Vec<&str> = path.split('#').collect();
+            let serial = parts.get(2).copied().unwrap_or("").to_string();
+            devices.push(OrgbroDevice { path, serial });
+        }
+
+        SetupDiDestroyDeviceInfoList(dev_info);
+    }
+
+    devices
+}
+
+/// Builds a YK/Q2 protocol frame: `64 <cmd> <seq & 0x3F> <len_lo> <len_hi> <payload> 00 00 00 00 9B`.
+pub fn yk_frame(cmd: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len();
+    let mut frame = Vec::with_capacity(10 + len);
+    frame.push(0x64);
+    frame.push(cmd);
+    frame.push(seq & 0x3F);
+    frame.push((len & 0xFF) as u8);
+    frame.push(((len >> 8) & 0xFF) as u8);
+    frame.extend_from_slice(payload);
+    frame.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x9B]);
+    frame
+}
+
+fn open_serial(path: &str) -> Result<OwnedHandle, String> {
+    let wide = to_wide(path);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        let err = unsafe { GetLastError() };
+        return Err(format!("Could not open ORGBRO USB serial port (error {err})"));
+    }
+    let guard = OwnedHandle(handle);
+
+    unsafe {
+        let mut dcb = DCB {
+            DCBlength: mem::size_of::<DCB>() as DWORD,
+            ..Default::default()
+        };
+        if GetCommState(guard.0, &mut dcb) != 0 {
+            dcb.BaudRate = 115_200;
+            dcb.ByteSize = 8;
+            dcb.Parity = 0; // NOPARITY
+            dcb.StopBits = 0; // ONESTOPBIT
+            // fBinary=1 (bit 0), fDtrControl=ENABLE (bits 4-5 = 1), fRtsControl=ENABLE (bits 12-13 = 1)
+            dcb.fBits = 0x0001 | (1 << 4) | (1 << 12);
+            SetCommState(guard.0, &mut dcb);
+        }
+
+        let timeouts = COMMTIMEOUTS {
+            ReadIntervalTimeout: 50,
+            ReadTotalTimeoutMultiplier: 0,
+            ReadTotalTimeoutConstant: 350,
+            WriteTotalTimeoutMultiplier: 0,
+            WriteTotalTimeoutConstant: 2000,
+        };
+        SetCommTimeouts(guard.0, &timeouts);
+        PurgeComm(guard.0, PURGE_RXCLEAR | PURGE_TXCLEAR);
+    }
+
+    Ok(guard)
+}
+
+fn write_all_serial(handle: &OwnedHandle, data: &[u8]) -> Result<(), String> {
+    let mut offset = 0;
+    while offset < data.len() {
+        let mut written = 0u32;
+        let ok = unsafe {
+            WriteFile(
+                handle.0,
+                data[offset..].as_ptr() as *const c_void,
+                (data.len() - offset) as u32,
+                &mut written,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(format!("ORGBRO serial write error ({err})"));
+        }
+        if written == 0 {
+            return Err("ORGBRO serial write timed out".to_string());
+        }
+        offset += written as usize;
+    }
+    Ok(())
+}
+
+fn read_available_serial(handle: &OwnedHandle) -> Vec<u8> {
+    let mut buf = [0u8; 2048];
+    let mut read_bytes = 0u32;
+    let ok = unsafe {
+        ReadFile(
+            handle.0,
+            buf.as_mut_ptr() as *mut c_void,
+            buf.len() as u32,
+            &mut read_bytes,
+            ptr::null_mut(),
+        )
+    };
+    if ok != 0 && read_bytes > 0 {
+        buf[..read_bytes as usize].to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Parses a `64 F2 ...` device serial reply from ORGBRO `CMD 0x12`.
+pub fn parse_orgbro_identity(raw: &[u8]) -> Option<String> {
+    let mut i = 0;
+    while i + 10 <= raw.len() {
+        if raw[i] == 0x64 && raw[i + 1] == 0xF2 {
+            let len = (raw[i + 3] as usize) | ((raw[i + 4] as usize) << 8);
+            if i + 10 + len <= raw.len() && raw[i + 9 + len] == 0x9B {
+                let payload = &raw[i + 5..i + 5 + len];
+                let s: String = payload
+                    .iter()
+                    .copied()
+                    .filter(|&b| (0x20..=0x7E).contains(&b))
+                    .map(|b| b as char)
+                    .collect();
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Queries an attached ORGBRO X3 over USB serial without feeding paper.
+pub fn query_orgbro_printer(path: &str) -> Result<PrinterStatus, String> {
+    let handle = open_serial(path)?;
+    thread::sleep(Duration::from_millis(80));
+    let _ = read_available_serial(&handle);
+
+    let probe = yk_frame(0x12, 1, &[]);
+    write_all_serial(&handle, &probe)?;
+    thread::sleep(Duration::from_millis(250));
+    let reply = read_available_serial(&handle);
+
+    let serial_id = parse_orgbro_identity(&reply);
+    if serial_id.is_none() && !reply.windows(2).any(|w| w == [0x64, 0xFF]) {
+        return Err("No ORGBRO YK/Q2 reply on USB serial port".to_string());
+    }
+
+    let model = match serial_id {
+        Some(ref id) if id.starts_with("X3") => format!("ORGBRO X3 ({id})"),
+        Some(id) => format!("ORGBRO ({id})"),
+        None => "ORGBRO X3".to_string(),
+    };
+
+    // ORGBRO X3: 300 dpi, 864-dot (2.88") head. Default auto label ~2.88" x 2.0" (600 dots tall).
+    Ok(PrinterStatus {
+        kind: PrinterKind::OrgbroX3,
+        path: path.to_string(),
+        model,
+        firmware: String::new(),
+        dpmm: 12,
+        dpi: ORGBRO_X3_DPI,
+        print_width_dots: ORGBRO_X3_HEAD_DOTS as u32,
+        label_length_dots: 640, // ~2.0" printable after auto gap trim
+        darkness: "0x0C".to_string(),
+        paper_out: false,
+        paused: false,
+        head_open: false,
+        ribbon_out: false,
+    })
+}
+
+/// Packs a visual monochrome label into 864-dot-wide (108 bytes/row) MSB-first ORGBRO X3 raster rows.
+pub fn build_orgbro_raster(layout: &LabelLayout) -> Vec<u8> {
+    let vw = layout.visual_w.max(1);
+    let vh = layout.visual_h.max(1);
+    let visual = render_layout_monochrome(layout, vw, vh);
+
+    let (grid_w, grid_h, grid) = match layout.orientation {
+        Orientation::Portrait => (vw as usize, vh as usize, visual),
+        Orientation::Landscape => rotate_90_cw(&visual, vw as usize, vh as usize),
+    };
+
+    // Center narrower labels across the 864-dot ORGBRO X3 printhead
+    let x_pad = ORGBRO_X3_HEAD_DOTS.saturating_sub(grid_w) / 2;
+    let copy_w = grid_w.min(ORGBRO_X3_HEAD_DOTS);
+
+    let mut packed = vec![0u8; grid_h * ORGBRO_X3_ROW_BYTES];
+    for y in 0..grid_h {
+        let src_row = &grid[y * grid_w..(y + 1) * grid_w];
+        let dst_row = &mut packed[y * ORGBRO_X3_ROW_BYTES..(y + 1) * ORGBRO_X3_ROW_BYTES];
+        for x in 0..copy_w {
+            if src_row[x] != 0 {
+                let head_x = x_pad + x;
+                dst_row[head_x / 8] |= 0x80 >> (head_x % 8);
+            }
+        }
+    }
+    packed
+}
+
+/// Builds the complete framed YK/Q2 byte stream for printing one label on the ORGBRO X3.
+pub fn build_orgbro_print_stream(raster: &[u8], feed_steps: u16) -> Vec<u8> {
+    let mut stream = Vec::with_capacity(raster.len() + 512);
+    let mut seq: u8 = 15;
+
+    // Verified Snap & Tag / Open-Orgbro X3 setup frames
+    stream.extend_from_slice(&yk_frame(0x0A, seq, &[0x78])); // speed
+    seq = seq.wrapping_add(1);
+    stream.extend_from_slice(&yk_frame(0x09, seq, &[0x0C])); // density
+    seq = seq.wrapping_add(1);
+
+    let chunk_bytes = ORGBRO_ROWS_PER_FRAME * ORGBRO_X3_ROW_BYTES; // 432 bytes
+    for chunk in raster.chunks(chunk_bytes) {
+        stream.extend_from_slice(&yk_frame(0x00, seq, chunk));
+        seq = seq.wrapping_add(1);
+    }
+
+    stream.extend_from_slice(&yk_frame(0x02, seq, &feed_steps.to_le_bytes()));
+    stream
+}
+
+/// Prints one or more copies of `layout` directly to an attached ORGBRO X3 over USB serial.
+pub fn print_orgbro_label(path: &str, layout: &LabelLayout, copies: u32) -> Result<usize, String> {
+    let copies = copies.clamp(1, 99);
+    let raster = build_orgbro_raster(layout);
+    let stream = build_orgbro_print_stream(&raster, ORGBRO_POST_FEED_STEPS);
+
+    let handle = open_serial(path)?;
+    thread::sleep(Duration::from_millis(80));
+    let _ = read_available_serial(&handle);
+
+    let mut total_sent = 0usize;
+    for copy_idx in 0..copies {
+        if copy_idx > 0 {
+            thread::sleep(Duration::from_millis(600));
+        }
+        for chunk in stream.chunks(ORGBRO_WRITE_CHUNK) {
+            write_all_serial(&handle, chunk)?;
+            total_sent += chunk.len();
+            thread::sleep(Duration::from_millis(8));
+        }
+        // Drain any incoming heartbeat frames without blocking long
+        thread::sleep(Duration::from_millis(250));
+        let _ = read_available_serial(&handle);
+    }
+
+    Ok(total_sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_valid_yk_frame_with_6bit_seq() {
+        let f = yk_frame(0x02, 0x45, &[0xA0, 0x00]);
+        assert_eq!(f, vec![0x64, 0x02, 0x05, 0x02, 0x00, 0xA0, 0x00, 0, 0, 0, 0, 0x9B]);
+    }
+
+    #[test]
+    fn parses_real_orgbro_x3_cmd12_reply() {
+        let raw: Vec<u8> = vec![
+            0x64, 0xF2, 0x66, 0x10, 0x00, 0x58, 0x33, 0x2D, 0x57, 0x42, 0x55, 0x32, 0x35, 0x30,
+            0x31, 0x32, 0x30, 0x34, 0x34, 0x39, 0x30, 0x80, 0x5C, 0x34, 0x12, 0x9B,
+        ];
+        assert_eq!(
+            parse_orgbro_identity(&raw),
+            Some("X3-WBU2501204490".to_string())
+        );
+    }
+
+    #[test]
+    fn builds_432_byte_raster_frames_and_feed() {
+        let raster = vec![0xFFu8; ORGBRO_X3_ROW_BYTES * 6]; // 6 rows -> 432 + 216
+        let stream = build_orgbro_print_stream(&raster, 160);
+        // speed(11) + density(11) + frame1(442) + frame2(226) + feed(12)
+        assert_eq!(stream.len(), 11 + 11 + 442 + 226 + 12);
+        assert_eq!(stream[0], 0x64);
+        assert_eq!(stream[1], 0x0A);
+        assert_eq!(*stream.last().unwrap(), 0x9B);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_usb_probe_real_orgbro() {
+        let devs = discover_orgbro_printers();
+        assert!(!devs.is_empty(), "expected attached ORGBRO X3 USB serial device");
+        let status = query_orgbro_printer(&devs[0].path).expect("query_orgbro_printer failed");
+        assert!(status.model.contains("X3"), "unexpected model: {:?}", status);
+        assert_eq!(status.dpi, 300);
+        assert_eq!(status.print_width_dots, 864);
+    }
+}

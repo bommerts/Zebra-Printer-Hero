@@ -20,6 +20,12 @@ const GUID_DEVINTERFACE_USBPRINT: GUID = GUID {
     data4: [0xae, 0x5b, 0x00, 0x00, 0xf8, 0x03, 0xa8, 0xc2],
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrinterKind {
+    ZebraZpl,
+    OrgbroX3,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrinterDevice {
     pub path: String,
@@ -29,6 +35,7 @@ pub struct PrinterDevice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrinterStatus {
+    pub kind: PrinterKind,
     pub path: String,
     pub model: String,
     pub firmware: String,
@@ -59,6 +66,26 @@ impl PrinterStatus {
             "Paused"
         } else {
             "Ready"
+        }
+    }
+
+    pub fn dropdown_label(&self) -> String {
+        match self.kind {
+            PrinterKind::ZebraZpl => format!(
+                "Zebra {}  |  {}  ({:.1}\" x {:.1}\", {} dpi)",
+                self.model,
+                self.state_summary(),
+                self.media_width_in(),
+                self.media_length_in(),
+                self.dpi
+            ),
+            PrinterKind::OrgbroX3 => format!(
+                "{}  |  {}  (max {:.1}\" wide, {} dpi)",
+                self.model,
+                self.state_summary(),
+                self.media_width_in(),
+                self.dpi
+            ),
         }
     }
 
@@ -334,8 +361,25 @@ pub fn query_printer(path: &str) -> Result<PrinterStatus, String> {
     Ok(parse_printer_responses(path, &hi, &hs, &hh))
 }
 
+/// Discovers and queries all attached Zebra USBPRINT and ORGBRO USB Serial printers.
+pub fn discover_all_printers() -> Vec<PrinterStatus> {
+    let mut found = Vec::new();
+    for dev in discover_printers() {
+        if let Ok(status) = query_printer(&dev.path) {
+            found.push(status);
+        }
+    }
+    for dev in crate::orgbro::discover_orgbro_printers() {
+        if let Ok(status) = crate::orgbro::query_orgbro_printer(&dev.path) {
+            found.push(status);
+        }
+    }
+    found
+}
+
 pub fn parse_printer_responses(path: &str, hi: &str, hs: &str, hh: &str) -> PrinterStatus {
     let mut status = PrinterStatus {
+        kind: PrinterKind::ZebraZpl,
         path: path.to_string(),
         model: "Zebra ZPL Printer".to_string(),
         firmware: String::new(),

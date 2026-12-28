@@ -11,15 +11,17 @@ pub enum LabelSizePreset {
     Size4x2,
     Size3x2,
     Size225x125,
+    Size2x1,
 }
 
 impl LabelSizePreset {
-    pub const ALL: [LabelSizePreset; 5] = [
+    pub const ALL: [LabelSizePreset; 6] = [
         LabelSizePreset::AutoDetected,
         LabelSizePreset::Size4x6,
         LabelSizePreset::Size4x2,
         LabelSizePreset::Size3x2,
         LabelSizePreset::Size225x125,
+        LabelSizePreset::Size2x1,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -29,6 +31,7 @@ impl LabelSizePreset {
             Self::Size4x2 => "4\" x 2\" Address",
             Self::Size3x2 => "3\" x 2\" Address",
             Self::Size225x125 => "2.25\" x 1.25\" Small",
+            Self::Size2x1 => "2\" x 1\" Mini",
         }
     }
 
@@ -372,6 +375,7 @@ pub fn resolve_media_dots(req: &LabelRequest) -> (i32, i32) {
         LabelSizePreset::Size4x2 => ((4.0 * dpi).round() as i32, (2.0 * dpi).round() as i32),
         LabelSizePreset::Size3x2 => ((3.0 * dpi).round() as i32, (2.0 * dpi).round() as i32),
         LabelSizePreset::Size225x125 => ((2.25 * dpi).round() as i32, (1.25 * dpi).round() as i32),
+        LabelSizePreset::Size2x1 => ((2.0 * dpi).round() as i32, (1.0 * dpi).round() as i32),
     }
 }
 
@@ -724,7 +728,7 @@ fn render_bitmap_zpl(layout: &LabelLayout, copies: u32) -> String {
     zpl
 }
 
-fn render_layout_monochrome(layout: &LabelLayout, vw: i32, vh: i32) -> Vec<u8> {
+pub fn render_layout_monochrome(layout: &LabelLayout, vw: i32, vh: i32) -> Vec<u8> {
     let mut out = vec![0u8; (vw * vh) as usize];
     unsafe {
         let screen = GetDC(ptr::null_mut());

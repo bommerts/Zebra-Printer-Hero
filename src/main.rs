@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod address_book;
+mod orgbro;
 mod outlook;
 mod settings;
 mod theme;
