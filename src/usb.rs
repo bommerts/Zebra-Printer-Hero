@@ -547,7 +547,11 @@ pub fn query_printer(path: &str) -> Result<PrinterStatus, String> {
 }
 
 /// Discovers and queries all attached Zebra USBPRINT, ORGBRO USB Serial, and ORGBRO Bluetooth printers.
-pub fn discover_all_printers(cached_bt_orgbro: Option<&str>) -> Vec<PrinterStatus> {
+/// When `cached_bt_orgbro` answers directly and `force_bt_scan` is false, skips the slower radio inquiry.
+pub fn discover_all_printers(
+    cached_bt_orgbro: Option<&str>,
+    force_bt_scan: bool,
+) -> Vec<PrinterStatus> {
     let mut found = Vec::new();
     for dev in discover_printers() {
         if let Ok(status) = query_printer(&dev.path) {
@@ -559,9 +563,24 @@ pub fn discover_all_printers(cached_bt_orgbro: Option<&str>) -> Vec<PrinterStatu
             found.push(status);
         }
     }
-    for addr in crate::orgbro::discover_orgbro_bluetooth(cached_bt_orgbro) {
+
+    let mut bt_found_cached = false;
+    let cached_addr = cached_bt_orgbro.and_then(crate::orgbro::parse_bt_addr);
+    if let Some(addr) = cached_addr {
         if let Ok(status) = crate::orgbro::query_orgbro_bluetooth(addr) {
             found.push(status);
+            bt_found_cached = true;
+        }
+    }
+
+    if !bt_found_cached || force_bt_scan {
+        for addr in crate::orgbro::discover_orgbro_bluetooth(None) {
+            if cached_addr == Some(addr) && bt_found_cached {
+                continue;
+            }
+            if let Ok(status) = crate::orgbro::query_orgbro_bluetooth(addr) {
+                found.push(status);
+            }
         }
     }
     found

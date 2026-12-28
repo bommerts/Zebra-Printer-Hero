@@ -29,10 +29,10 @@ A lightweight, native Windows app written in Rust for printing address labels di
 
 Download the latest installers from [GitHub Releases](https://github.com/bommerts/Zebra-Printer-Hero/releases):
 
-- **Windows (x64)**: Run `ZebraPrinterHero-0.1.1-win-x64-Setup.exe` (no admin rights or printer drivers required).
+- **Windows (x64)**: Run `ZebraPrinterHero-0.1.2-win-x64-Setup.exe` (no admin rights or printer drivers required).
 - **Debian / Ubuntu (amd64)**:
   ```bash
-  sudo apt install ./zebra-printer-hero_0.1.1_amd64.deb
+  sudo apt install ./zebra-printer-hero_0.1.2_amd64.deb
   ```
   Includes udev rules for non-root USB printing to Zebra ZPL and ORGBRO X3 printers, plus a desktop menu entry.
 

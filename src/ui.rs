@@ -573,7 +573,7 @@ impl AppState {
         self.invalidate_preview();
     }
 
-    fn start_probe(&mut self) {
+    fn start_probe(&mut self, force_bt_scan: bool) {
         if self.probing {
             return;
         }
@@ -591,7 +591,7 @@ impl AppState {
             Some(self.settings.last_bt_orgbro.clone())
         };
         thread::spawn(move || {
-            let printers = discover_all_printers(cached_bt.as_deref());
+            let printers = discover_all_printers(cached_bt.as_deref(), force_bt_scan);
             if let Ok(mut q) = events.lock() {
                 q.push_back(BgEvent::ProbeDone { printers });
             }
@@ -1809,7 +1809,7 @@ unsafe extern "system" fn wnd_proc(
             st.apply_theme(dark);
             st.layout_controls();
             st.update_button_states();
-            st.start_probe();
+            st.start_probe(false);
             if st.settings.auto_update {
                 SetTimer(hwnd, TIMER_STARTUP_UPDATE, 1200, ptr::null());
             }
@@ -2031,7 +2031,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                     (ID_BTN_REFRESH, BN_CLICKED) => {
-                        st.start_probe();
+                        st.start_probe(true);
                     }
                     _ => {}
                 }
@@ -2052,7 +2052,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(st) = get_state(hwnd) {
                 if wparam == TIMER_DEVICE_DEBOUNCE {
                     KillTimer(hwnd, TIMER_DEVICE_DEBOUNCE);
-                    st.start_probe();
+                    st.start_probe(false);
                 } else if wparam == TIMER_STARTUP_UPDATE {
                     KillTimer(hwnd, TIMER_STARTUP_UPDATE);
                     if st.settings.auto_update {

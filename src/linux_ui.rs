@@ -352,7 +352,7 @@ impl LinuxApp {
 
         let events = Arc::clone(&self.events);
         thread::spawn(move || {
-            let printers = discover_all_printers(None);
+            let printers = discover_all_printers(None, false);
             if let Ok(mut q) = events.lock() {
                 q.push_back(BgEvent::ProbeDone { printers });
             }
