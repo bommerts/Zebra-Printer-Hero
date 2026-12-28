@@ -9,6 +9,10 @@ use crate::orgbro::print_orgbro_label;
 use crate::outlook::OutlookContact;
 use crate::settings::{load_settings, save_settings, AppSettings};
 use crate::theme::*;
+use crate::updater::{
+    check_for_update, download_installer, launch_silent_installer_and_relaunch, ReleaseInfo,
+    CURRENT_VERSION,
+};
 use crate::usb::{discover_all_printers, send_zpl, PrinterKind, PrinterStatus};
 use crate::win32::*;
 use crate::zpl::{
@@ -19,6 +23,7 @@ use crate::zpl::{
 const WM_APP_BG_EVENT: UINT = WM_APP + 1;
 const TIMER_DEVICE_DEBOUNCE: usize = 1;
 const TIMER_TOAST_CLEAR: usize = 2;
+const TIMER_STARTUP_UPDATE: usize = 3;
 
 const ID_EDIT_RECIPIENT: usize = 101;
 const ID_COMBO_RECENT: usize = 102;
@@ -41,6 +46,8 @@ const ID_BTN_CLEAR: usize = 118;
 const ID_BTN_COPY_ZPL: usize = 119;
 const ID_BTN_REFRESH: usize = 120;
 const ID_COMBO_PRINTER: usize = 121;
+const ID_CHECK_AUTO_UPDATE: usize = 122;
+const ID_BTN_CHECK_UPDATE: usize = 123;
 
 enum BgEvent {
     ProbeDone {
@@ -49,6 +56,13 @@ enum BgEvent {
     PrintDone {
         ok: bool,
         message: String,
+    },
+    UpdateCheckDone {
+        manual: bool,
+        result: Result<Option<ReleaseInfo>, String>,
+    },
+    UpdateInstallDone {
+        result: Result<String, String>,
     },
 }
 
@@ -69,6 +83,7 @@ struct AppState {
     selected_printer_idx: usize,
     probing: bool,
     printing: bool,
+    updating: bool,
     header_dot: DotState,
     footer_text: String,
     footer_is_error: bool,
@@ -76,6 +91,8 @@ struct AppState {
 
     // Controls
     combo_printer: HWND,
+    check_auto_update: HWND,
+    btn_check_update: HWND,
     lbl_recipient: HWND,
     btn_addr_book: HWND,
     btn_outlook: HWND,
@@ -197,6 +214,8 @@ impl AppState {
             self.btn_clear,
             self.btn_copy_zpl,
             self.btn_refresh,
+            self.check_auto_update,
+            self.btn_check_update,
         ];
         let bold = [
             self.combo_printer,
@@ -353,26 +372,78 @@ impl AppState {
             unsafe { SendMessageW(self.check_italic, BM_GETCHECK, 0, 0) as usize == BST_CHECKED };
         self.settings.font_size = FontSizePreset::from_index(font_idx);
         self.settings.alignment = Alignment::from_index(align_idx);
+        self.settings.auto_update = unsafe {
+            SendMessageW(self.check_auto_update, BM_GETCHECK, 0, 0) as usize == BST_CHECKED
+        };
     }
 
     fn update_button_states(&self) {
         let has_text = !normalize_lines(&get_window_text(self.edit_recipient)).is_empty();
         let active = self.active_printer();
-        let can_print = active.is_some() && !self.printing && !self.probing && has_text;
+        let can_print = active.is_some() && !self.printing && !self.probing && !self.updating && has_text;
         let is_zpl_printer = active.map(|p| p.kind == PrinterKind::ZebraZpl).unwrap_or(true);
         let family_idx =
             unsafe { SendMessageW(self.combo_font_family, CB_GETCURSEL, 0, 0).max(0) as usize };
         let allow_styles = !is_zpl_printer || !FontFamily::from_index(family_idx).is_native_zpl();
         unsafe {
             EnableWindow(self.btn_print, if can_print { 1 } else { 0 });
-            EnableWindow(self.btn_refresh, if self.probing || self.printing { 0 } else { 1 });
+            EnableWindow(self.btn_refresh, if self.probing || self.printing || self.updating { 0 } else { 1 });
+            EnableWindow(self.btn_check_update, if self.updating { 0 } else { 1 });
             EnableWindow(self.btn_copy_zpl, if has_text && is_zpl_printer { 1 } else { 0 });
             EnableWindow(self.check_bold, if allow_styles { 1 } else { 0 });
             EnableWindow(self.check_italic, if allow_styles { 1 } else { 0 });
             InvalidateRect(self.btn_print, ptr::null(), 0);
             InvalidateRect(self.btn_refresh, ptr::null(), 0);
+            InvalidateRect(self.btn_check_update, ptr::null(), 0);
             InvalidateRect(self.btn_copy_zpl, ptr::null(), 0);
         }
+    }
+
+    fn start_update_check(&mut self, manual: bool) {
+        if self.updating {
+            return;
+        }
+        self.updating = true;
+        self.update_button_states();
+        if manual {
+            self.set_footer("Checking GitHub for updates...", false);
+        }
+
+        let hwnd_raw = self.hwnd as usize;
+        let events = Arc::clone(&self.events);
+        thread::spawn(move || {
+            let result = check_for_update();
+            if let Ok(mut q) = events.lock() {
+                q.push_back(BgEvent::UpdateCheckDone { manual, result });
+            }
+            unsafe {
+                PostMessageW(hwnd_raw as HWND, WM_APP_BG_EVENT, 0, 0);
+            }
+        });
+    }
+
+    fn start_update_install(&mut self, info: ReleaseInfo) {
+        self.updating = true;
+        self.update_button_states();
+        self.set_footer(
+            &format!("Downloading Zebra Printer Hero {}...", info.version),
+            false,
+        );
+
+        let hwnd_raw = self.hwnd as usize;
+        let events = Arc::clone(&self.events);
+        thread::spawn(move || {
+            let result = download_installer(&info).and_then(|path| {
+                launch_silent_installer_and_relaunch(&path)?;
+                Ok(info.version)
+            });
+            if let Ok(mut q) = events.lock() {
+                q.push_back(BgEvent::UpdateInstallDone { result });
+            }
+            unsafe {
+                PostMessageW(hwnd_raw as HWND, WM_APP_BG_EVENT, 0, 0);
+            }
+        });
     }
 
     fn open_address_book(&mut self, tab: BookTab) {
@@ -542,7 +613,9 @@ impl AppState {
         let gap = self.scale(10);
         let small_gap = self.scale(6);
         let header_h = self.scale(50);
-        let refresh_w = self.scale(88);
+        let refresh_w = self.scale(82);
+        let update_w = self.scale(76);
+        let auto_w = self.scale(102);
         let refresh_h = self.scale(30);
 
         self.header_rect = RECT {
@@ -551,8 +624,11 @@ impl AppState {
             right: w,
             bottom: header_h,
         };
+        let refresh_x = w - pad - refresh_w;
+        let update_x = refresh_x - small_gap - update_w;
+        let auto_x = update_x - small_gap - auto_w;
         let combo_printer_x = self.scale(38);
-        let combo_printer_w = (w - combo_printer_x - pad - refresh_w - gap).max(self.scale(220));
+        let combo_printer_w = (auto_x - gap - combo_printer_x).max(self.scale(200));
         unsafe {
             MoveWindow(
                 self.combo_printer,
@@ -563,8 +639,24 @@ impl AppState {
                 1,
             );
             MoveWindow(
+                self.check_auto_update,
+                auto_x,
+                (header_h - self.scale(22)) / 2,
+                auto_w,
+                self.scale(22),
+                1,
+            );
+            MoveWindow(
+                self.btn_check_update,
+                update_x,
+                (header_h - refresh_h) / 2,
+                update_w,
+                refresh_h,
+                1,
+            );
+            MoveWindow(
                 self.btn_refresh,
-                w - pad - refresh_w,
+                refresh_x,
                 (header_h - refresh_h) / 2,
                 refresh_w,
                 refresh_h,
@@ -1072,6 +1164,24 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         ID_COMBO_PRINTER,
         hinst,
     );
+    state.check_auto_update = create_child(
+        0,
+        "BUTTON",
+        "Auto-update",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        hwnd,
+        ID_CHECK_AUTO_UPDATE,
+        hinst,
+    );
+    state.btn_check_update = create_child(
+        0,
+        "BUTTON",
+        "Update",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        hwnd,
+        ID_BTN_CHECK_UPDATE,
+        hinst,
+    );
     state.lbl_recipient = create_child(
         0,
         "STATIC",
@@ -1415,6 +1525,16 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         },
         0,
     );
+    SendMessageW(
+        state.check_auto_update,
+        BM_SETCHECK,
+        if state.settings.auto_update {
+            BST_CHECKED
+        } else {
+            BST_UNCHECKED
+        },
+        0,
+    );
     set_window_text(state.edit_return, &state.settings.return_address);
     EnableWindow(
         state.edit_return,
@@ -1478,12 +1598,15 @@ unsafe extern "system" fn wnd_proc(
                 selected_printer_idx: 0,
                 probing: false,
                 printing: false,
+                updating: false,
                 header_dot: DotState::BusyOrWarn,
                 footer_text: "Shortcut: Ctrl+Enter or Ctrl+P to print, F5 to refresh printers."
                     .to_string(),
                 footer_is_error: false,
                 events: Arc::new(Mutex::new(VecDeque::new())),
                 combo_printer: ptr::null_mut(),
+                check_auto_update: ptr::null_mut(),
+                btn_check_update: ptr::null_mut(),
                 lbl_recipient: ptr::null_mut(),
                 btn_addr_book: ptr::null_mut(),
                 btn_outlook: ptr::null_mut(),
@@ -1543,6 +1666,9 @@ unsafe extern "system" fn wnd_proc(
             st.layout_controls();
             st.update_button_states();
             st.start_probe();
+            if st.settings.auto_update {
+                SetTimer(hwnd, TIMER_STARTUP_UPDATE, 1200, ptr::null());
+            }
             SetFocus(st.edit_recipient);
             0
         }
@@ -1593,8 +1719,12 @@ unsafe extern "system" fn wnd_proc(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             if let Some(st) = get_state(hwnd) {
                 let hdc = wparam as HDC;
+                let ctrl = lparam as HWND;
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, COL_TEXT);
+                if ctrl == st.check_auto_update {
+                    return st.brush_white as LRESULT;
+                }
                 return st.brush_bg as LRESULT;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1613,7 +1743,7 @@ unsafe extern "system" fn wnd_proc(
                 let dis = &*(lparam as *const DRAWITEMSTRUCT);
                 let variant = match dis.CtlID as usize {
                     ID_BTN_PRINT => ButtonVariant::Primary,
-                    ID_BTN_REFRESH => ButtonVariant::HeaderSecondary,
+                    ID_BTN_REFRESH | ID_BTN_CHECK_UPDATE => ButtonVariant::HeaderSecondary,
                     _ => ButtonVariant::Secondary,
                 };
                 draw_styled_button(dis, variant, st.dpi, st.font_ui, st.font_bold);
@@ -1642,10 +1772,15 @@ unsafe extern "system" fn wnd_proc(
                         save_settings(&st.settings);
                         st.invalidate_preview();
                     }
-                    (ID_CHECK_BOLD, BN_CLICKED) | (ID_CHECK_ITALIC, BN_CLICKED) => {
+                    (ID_CHECK_BOLD, BN_CLICKED)
+                    | (ID_CHECK_ITALIC, BN_CLICKED)
+                    | (ID_CHECK_AUTO_UPDATE, BN_CLICKED) => {
                         st.sync_settings_from_controls();
                         save_settings(&st.settings);
                         st.invalidate_preview();
+                    }
+                    (ID_BTN_CHECK_UPDATE, BN_CLICKED) => {
+                        st.start_update_check(true);
                     }
                     (ID_COMBO_PRINTER, CBN_SELCHANGE) => {
                         let idx = SendMessageW(st.combo_printer, CB_GETCURSEL, 0, 0).max(0) as usize;
@@ -1768,6 +1903,11 @@ unsafe extern "system" fn wnd_proc(
                 if wparam == TIMER_DEVICE_DEBOUNCE {
                     KillTimer(hwnd, TIMER_DEVICE_DEBOUNCE);
                     st.start_probe();
+                } else if wparam == TIMER_STARTUP_UPDATE {
+                    KillTimer(hwnd, TIMER_STARTUP_UPDATE);
+                    if st.settings.auto_update {
+                        st.start_update_check(false);
+                    }
                 } else if wparam == TIMER_TOAST_CLEAR {
                     KillTimer(hwnd, TIMER_TOAST_CLEAR);
                     st.footer_text =
@@ -1814,6 +1954,67 @@ unsafe extern "system" fn wnd_proc(
                             st.set_footer(&message, !ok);
                             st.update_button_states();
                             st.invalidate_header();
+                        }
+                        BgEvent::UpdateCheckDone { manual, result } => {
+                            st.updating = false;
+                            st.update_button_states();
+                            match result {
+                                Ok(Some(info)) => {
+                                    let prompt = to_wide(&format!(
+                                        "Zebra Printer Hero {} is available (you have {}).\r\n\r\nDownload, silently install, and restart now?",
+                                        info.version, CURRENT_VERSION
+                                    ));
+                                    let cap = to_wide("Update Available - Zebra Printer Hero");
+                                    let answer = MessageBoxW(
+                                        hwnd,
+                                        prompt.as_ptr(),
+                                        cap.as_ptr(),
+                                        MB_YESNO | MB_ICONINFORMATION,
+                                    );
+                                    if answer == IDYES {
+                                        st.start_update_install(info);
+                                    } else {
+                                        st.set_footer(
+                                            "Update skipped. Click Update anytime to install.",
+                                            false,
+                                        );
+                                    }
+                                }
+                                Ok(None) => {
+                                    if manual {
+                                        st.set_footer(
+                                            &format!(
+                                                "Zebra Printer Hero {} is up to date.",
+                                                CURRENT_VERSION
+                                            ),
+                                            false,
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    if manual {
+                                        st.set_footer(&format!("Update check failed: {err}"), true);
+                                    }
+                                }
+                            }
+                        }
+                        BgEvent::UpdateInstallDone { result } => {
+                            st.updating = false;
+                            st.update_button_states();
+                            match result {
+                                Ok(ver) => {
+                                    st.set_footer(
+                                        &format!("Installing Zebra Printer Hero {ver} and restarting..."),
+                                        false,
+                                    );
+                                    st.sync_settings_from_controls();
+                                    save_settings(&st.settings);
+                                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                                }
+                                Err(err) => {
+                                    st.set_footer(&format!("Update failed: {err}"), true);
+                                }
+                            }
                         }
                     }
                 }

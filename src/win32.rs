@@ -115,7 +115,68 @@ pub const LOCALE_USER_DEFAULT: DWORD = 0x0400;
 pub const MB_OK: UINT = 0x0000;
 pub const MB_YESNO: UINT = 0x0004;
 pub const MB_ICONQUESTION: UINT = 0x0020;
+pub const MB_ICONINFORMATION: UINT = 0x0040;
 pub const IDYES: i32 = 6;
+
+pub const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: DWORD = 0;
+pub const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: DWORD = 4;
+pub const WINHTTP_FLAG_SECURE: DWORD = 0x0080_0000;
+pub const WINHTTP_OPTION_REDIRECT_POLICY: DWORD = 88;
+pub const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: DWORD = 2;
+pub const WINHTTP_QUERY_STATUS_CODE: DWORD = 19;
+pub const WINHTTP_QUERY_FLAG_NUMBER: DWORD = 0x2000_0000;
+pub const INTERNET_DEFAULT_HTTPS_PORT: WORD = 443;
+pub const STARTF_USESHOWWINDOW: DWORD = 0x0000_0001;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct URL_COMPONENTSW {
+    pub dwStructSize: DWORD,
+    pub lpszScheme: *mut u16,
+    pub dwSchemeLength: DWORD,
+    pub nScheme: i32,
+    pub lpszHostName: *mut u16,
+    pub dwHostNameLength: DWORD,
+    pub nPort: WORD,
+    pub lpszUserName: *mut u16,
+    pub dwUserNameLength: DWORD,
+    pub lpszPassword: *mut u16,
+    pub dwPasswordLength: DWORD,
+    pub lpszUrlPath: *mut u16,
+    pub dwUrlPathLength: DWORD,
+    pub lpszExtraInfo: *mut u16,
+    pub dwExtraInfoLength: DWORD,
+}
+
+#[repr(C)]
+pub struct STARTUPINFOW {
+    pub cb: DWORD,
+    pub lpReserved: *mut u16,
+    pub lpDesktop: *mut u16,
+    pub lpTitle: *mut u16,
+    pub dwX: DWORD,
+    pub dwY: DWORD,
+    pub dwXSize: DWORD,
+    pub dwYSize: DWORD,
+    pub dwXCountChars: DWORD,
+    pub dwYCountChars: DWORD,
+    pub dwFillAttribute: DWORD,
+    pub dwFlags: DWORD,
+    pub wShowWindow: WORD,
+    pub cbReserved2: WORD,
+    pub lpReserved2: *mut BYTE,
+    pub hStdInput: HANDLE,
+    pub hStdOutput: HANDLE,
+    pub hStdError: HANDLE,
+}
+
+#[repr(C)]
+pub struct PROCESS_INFORMATION {
+    pub hProcess: HANDLE,
+    pub hThread: HANDLE,
+    pub dwProcessId: DWORD,
+    pub dwThreadId: DWORD,
+}
 
 pub type HRESULT = i32;
 pub type BSTR = *mut u16;
@@ -879,6 +940,94 @@ extern "system" {
     pub fn SysStringLen(pbstr: BSTR) -> UINT;
     pub fn VariantInit(pvarg: *mut VARIANT);
     pub fn VariantClear(pvarg: *mut VARIANT) -> HRESULT;
+
+    pub fn GetCurrentProcessId() -> DWORD;
+    pub fn CreateProcessW(
+        lpApplicationName: *const u16,
+        lpCommandLine: *mut u16,
+        lpProcessAttributes: *mut c_void,
+        lpThreadAttributes: *mut c_void,
+        bInheritHandles: BOOL,
+        dwCreationFlags: DWORD,
+        lpEnvironment: *mut c_void,
+        lpCurrentDirectory: *const u16,
+        lpStartupInfo: *const STARTUPINFOW,
+        lpProcessInformation: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
+
+    pub fn WinHttpOpen(
+        pszAgentW: *const u16,
+        dwAccessType: DWORD,
+        pszProxyW: *const u16,
+        pszProxyBypassW: *const u16,
+        dwFlags: DWORD,
+    ) -> HANDLE;
+    pub fn WinHttpCloseHandle(hInternet: HANDLE) -> BOOL;
+    pub fn WinHttpSetTimeouts(
+        hInternet: HANDLE,
+        nResolveTimeout: i32,
+        nConnectTimeout: i32,
+        nSendTimeout: i32,
+        nReceiveTimeout: i32,
+    ) -> BOOL;
+    pub fn WinHttpSetOption(
+        hInternet: HANDLE,
+        dwOption: DWORD,
+        lpBuffer: *const c_void,
+        dwBufferLength: DWORD,
+    ) -> BOOL;
+    pub fn WinHttpCrackUrl(
+        pwszUrl: *const u16,
+        dwUrlLength: DWORD,
+        dwFlags: DWORD,
+        lpUrlComponents: *mut URL_COMPONENTSW,
+    ) -> BOOL;
+    pub fn WinHttpConnect(
+        hSession: HANDLE,
+        pswzServerName: *const u16,
+        nServerPort: WORD,
+        dwReserved: DWORD,
+    ) -> HANDLE;
+    pub fn WinHttpOpenRequest(
+        hConnect: HANDLE,
+        pwszVerb: *const u16,
+        pwszObjectName: *const u16,
+        pwszVersion: *const u16,
+        pwszReferrer: *const u16,
+        ppwszAcceptTypes: *const *const u16,
+        dwFlags: DWORD,
+    ) -> HANDLE;
+    pub fn WinHttpAddRequestHeaders(
+        hRequest: HANDLE,
+        lpszHeaders: *const u16,
+        dwHeadersLength: DWORD,
+        dwModifiers: DWORD,
+    ) -> BOOL;
+    pub fn WinHttpSendRequest(
+        hRequest: HANDLE,
+        lpszHeaders: *const u16,
+        dwHeadersLength: DWORD,
+        lpOptional: *mut c_void,
+        dwOptionalLength: DWORD,
+        dwTotalLength: DWORD,
+        dwContext: usize,
+    ) -> BOOL;
+    pub fn WinHttpReceiveResponse(hRequest: HANDLE, lpReserved: *mut c_void) -> BOOL;
+    pub fn WinHttpQueryHeaders(
+        hRequest: HANDLE,
+        dwInfoLevel: DWORD,
+        pwszName: *const u16,
+        lpBuffer: *mut c_void,
+        lpdwBufferLength: *mut DWORD,
+        lpdwIndex: *mut DWORD,
+    ) -> BOOL;
+    pub fn WinHttpQueryDataAvailable(hRequest: HANDLE, lpdwNumberOfBytesAvailable: *mut DWORD) -> BOOL;
+    pub fn WinHttpReadData(
+        hRequest: HANDLE,
+        lpBuffer: *mut c_void,
+        dwNumberOfBytesToRead: DWORD,
+        lpdwNumberOfBytesRead: *mut DWORD,
+    ) -> BOOL;
 
     pub fn OpenClipboard(hWndNewOwner: HWND) -> BOOL;
     pub fn CloseClipboard() -> BOOL;

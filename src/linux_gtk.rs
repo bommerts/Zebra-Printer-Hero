@@ -212,6 +212,11 @@ extern "C" {
     pub fn gtk_dialog_get_content_area(dialog: *mut c_void) -> *mut c_void;
     pub fn gtk_dialog_run(dialog: *mut c_void) -> c_int;
     pub fn gtk_dialog_response(dialog: *mut c_void, response_id: c_int);
+    pub fn gtk_dialog_add_button(
+        dialog: *mut c_void,
+        button_text: *const c_char,
+        response_id: c_int,
+    ) -> *mut c_void;
 
     // Cairo
     pub fn cairo_image_surface_create(format: c_int, width: c_int, height: c_int) -> *mut c_void;

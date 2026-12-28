@@ -12,6 +12,10 @@ use std::thread;
 use crate::linux_gtk::*;
 use crate::orgbro::print_orgbro_label;
 use crate::settings::{load_settings, save_settings, AppSettings};
+use crate::updater::{
+    check_for_update, download_installer, launch_silent_installer_and_relaunch, ReleaseInfo,
+    CURRENT_VERSION,
+};
 use crate::usb::{discover_all_printers, send_zpl, PrinterKind, PrinterStatus};
 use crate::zpl::{
     build_layout, normalize_lines, render_zpl, Alignment, FontFamily, FontSizePreset,
@@ -21,11 +25,20 @@ use crate::zpl::{
 enum BgEvent {
     ProbeDone { printers: Vec<PrinterStatus> },
     PrintDone { message: String },
+    UpdateCheckDone {
+        manual: bool,
+        result: Result<Option<ReleaseInfo>, String>,
+    },
+    UpdateInstallDone {
+        result: Result<String, String>,
+    },
 }
 
 struct LinuxApp {
     window: *mut c_void,
     combo_printer: *mut c_void,
+    check_auto_update: *mut c_void,
+    btn_check_update: *mut c_void,
     btn_refresh: *mut c_void,
     tv_recipient: *mut c_void,
     combo_recent: *mut c_void,
@@ -51,6 +64,7 @@ struct LinuxApp {
     selected_printer_idx: usize,
     probing: bool,
     printing: bool,
+    updating: bool,
     suppress_events: bool,
     events: Arc<Mutex<VecDeque<BgEvent>>>,
 }
@@ -164,6 +178,8 @@ impl LinuxApp {
         self.settings.font_italic = req.font_italic;
         self.settings.font_size = req.font_size;
         self.settings.alignment = req.alignment;
+        self.settings.auto_update =
+            unsafe { gtk_toggle_button_get_active(self.check_auto_update) != 0 };
         save_settings(&self.settings);
     }
 
@@ -244,7 +260,7 @@ impl LinuxApp {
         let req = self.build_request();
         let has_text = !normalize_lines(&req.recipient).is_empty();
         let active = self.active_printer();
-        let can_print = active.is_some() && !self.printing && !self.probing && has_text;
+        let can_print = active.is_some() && !self.printing && !self.probing && !self.updating && has_text;
         let is_zpl = active.map(|p| p.kind == PrinterKind::ZebraZpl).unwrap_or(true);
         let allow_styles = !is_zpl || !req.font_family.is_native_zpl();
 
@@ -262,7 +278,8 @@ impl LinuxApp {
 
         unsafe {
             gtk_widget_set_sensitive(self.btn_print, if can_print { 1 } else { 0 });
-            gtk_widget_set_sensitive(self.btn_refresh, if self.probing || self.printing { 0 } else { 1 });
+            gtk_widget_set_sensitive(self.btn_refresh, if self.probing || self.printing || self.updating { 0 } else { 1 });
+            gtk_widget_set_sensitive(self.btn_check_update, if self.updating { 0 } else { 1 });
             gtk_widget_set_sensitive(self.btn_copy_zpl, if has_text && is_zpl { 1 } else { 0 });
             gtk_widget_set_sensitive(self.check_bold, if allow_styles { 1 } else { 0 });
             gtk_widget_set_sensitive(self.check_italic, if allow_styles { 1 } else { 0 });
@@ -276,6 +293,46 @@ impl LinuxApp {
         unsafe {
             set_label_text(self.lbl_status, msg);
         }
+    }
+
+    fn start_update_check(&mut self, manual: bool) {
+        if self.updating {
+            return;
+        }
+        self.updating = true;
+        self.update_controls_and_preview();
+        if manual {
+            self.set_status("Checking GitHub for updates...");
+        }
+        let events = Arc::clone(&self.events);
+        thread::spawn(move || {
+            let result = check_for_update();
+            if let Ok(mut q) = events.lock() {
+                q.push_back(BgEvent::UpdateCheckDone { manual, result });
+            }
+            unsafe {
+                g_idle_add(on_bg_idle, ptr::null_mut());
+            }
+        });
+    }
+
+    fn start_update_install(&mut self, info: ReleaseInfo) {
+        self.updating = true;
+        self.update_controls_and_preview();
+        self.set_status(&format!("Downloading Zebra Printer Hero {}...", info.version));
+        let events = Arc::clone(&self.events);
+        thread::spawn(move || {
+            let result = download_installer(&info).and_then(|path| {
+                launch_silent_installer_and_relaunch(&path)?;
+                Ok(info.version)
+            });
+            if let Ok(mut q) = events.lock() {
+                q.push_back(BgEvent::UpdateInstallDone { result });
+            }
+            unsafe {
+                g_idle_add(on_bg_idle, ptr::null_mut());
+            }
+        });
     }
 
     fn start_probe(&mut self) {
@@ -484,6 +541,49 @@ unsafe extern "C" fn on_bg_idle(_data: gpointer) -> gboolean {
                     app.update_controls_and_preview();
                     app.set_status(&message);
                 }
+                BgEvent::UpdateCheckDone { manual, result } => {
+                    app.updating = false;
+                    app.update_controls_and_preview();
+                    match result {
+                        Ok(Some(info)) => {
+                            let confirmed = confirm_linux_update(app.window, &info.version);
+                            if confirmed {
+                                app.start_update_install(info);
+                            } else {
+                                app.set_status("Update skipped. Click Update anytime to install.");
+                            }
+                        }
+                        Ok(None) => {
+                            if manual {
+                                app.set_status(&format!(
+                                    "Zebra Printer Hero {} is up to date.",
+                                    CURRENT_VERSION
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            if manual {
+                                app.set_status(&format!("Update check failed: {err}"));
+                            }
+                        }
+                    }
+                }
+                BgEvent::UpdateInstallDone { result } => {
+                    app.updating = false;
+                    app.update_controls_and_preview();
+                    match result {
+                        Ok(ver) => {
+                            app.set_status(&format!(
+                                "Installed Zebra Printer Hero {ver}. Restarting..."
+                            ));
+                            app.sync_settings();
+                            gtk_main_quit();
+                        }
+                        Err(err) => {
+                            app.set_status(&format!("Update failed: {err}"));
+                        }
+                    }
+                }
             }
         }
     });
@@ -589,6 +689,33 @@ unsafe extern "C" fn on_save_return_clicked(_w: *mut c_void, _d: gpointer) {
 
 unsafe extern "C" fn on_addr_book_clicked(_w: *mut c_void, _d: gpointer) {
     with_app(|app| show_linux_address_book(app, false));
+}
+
+unsafe fn confirm_linux_update(parent: *mut c_void, new_ver: &str) -> bool {
+    let dlg = gtk_dialog_new();
+    gtk_window_set_title(dlg, cstr("Update Available - Zebra Printer Hero").as_ptr());
+    gtk_window_set_transient_for(dlg, parent);
+    gtk_window_set_modal(dlg, 1);
+    let area = gtk_dialog_get_content_area(dlg);
+    let msg = cstr(&format!(
+        "Zebra Printer Hero {new_ver} is available (you have {CURRENT_VERSION}).\n\nDownload, install, and restart now?"
+    ));
+    let lbl = gtk_label_new(msg.as_ptr());
+    gtk_widget_set_margin_start(lbl, 16);
+    gtk_widget_set_margin_end(lbl, 16);
+    gtk_widget_set_margin_top(lbl, 14);
+    gtk_widget_set_margin_bottom(lbl, 14);
+    gtk_box_pack_start(area, lbl, 1, 1, 0);
+    gtk_dialog_add_button(dlg, cstr("Later").as_ptr(), 0);
+    gtk_dialog_add_button(dlg, cstr("Install & Restart").as_ptr(), 1);
+    gtk_widget_show_all(dlg);
+    let resp = gtk_dialog_run(dlg);
+    gtk_widget_destroy(dlg);
+    resp == 1
+}
+
+unsafe extern "C" fn on_update_clicked(_w: *mut c_void, _d: gpointer) {
+    with_app(|app| app.start_update_check(true));
 }
 
 unsafe extern "C" fn on_refresh_clicked(_w: *mut c_void, _d: gpointer) {
@@ -980,9 +1107,14 @@ pub fn run() {
         let header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
         gtk_container_set_border_width(header, 10);
         let combo_printer = gtk_combo_box_text_new();
+        let check_auto_update = gtk_check_button_new_with_label(cstr("Auto-update").as_ptr());
+        gtk_toggle_button_set_active(check_auto_update, if settings.auto_update { 1 } else { 0 });
+        let btn_check_update = gtk_button_new_with_label(cstr("Update").as_ptr());
         let btn_refresh = gtk_button_new_with_label(cstr("Refresh").as_ptr());
         gtk_box_pack_start(header, combo_printer, 1, 1, 0);
         gtk_box_pack_end(header, btn_refresh, 0, 0, 0);
+        gtk_box_pack_end(header, btn_check_update, 0, 0, 0);
+        gtk_box_pack_end(header, check_auto_update, 0, 0, 0);
         gtk_box_pack_start(outer, header, 0, 0, 0);
         gtk_box_pack_start(outer, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), 0, 0, 0);
 
@@ -1143,6 +1275,8 @@ pub fn run() {
         let app = Rc::new(RefCell::new(LinuxApp {
             window,
             combo_printer,
+            check_auto_update,
+            btn_check_update,
             btn_refresh,
             tv_recipient,
             combo_recent,
@@ -1167,6 +1301,7 @@ pub fn run() {
             selected_printer_idx: 0,
             probing: false,
             printing: false,
+            updating: false,
             suppress_events: false,
             events: Arc::new(Mutex::new(VecDeque::new())),
         }));
@@ -1194,6 +1329,8 @@ pub fn run() {
         signal_connect(combo_saved_return, "changed", on_saved_return_changed as *const (), ptr::null_mut());
         signal_connect(btn_save_return, "clicked", on_save_return_clicked as *const (), ptr::null_mut());
         signal_connect(btn_addr_book, "clicked", on_addr_book_clicked as *const (), ptr::null_mut());
+        signal_connect(btn_check_update, "clicked", on_update_clicked as *const (), ptr::null_mut());
+        signal_connect(check_auto_update, "toggled", on_option_changed as *const (), ptr::null_mut());
         signal_connect(btn_refresh, "clicked", on_refresh_clicked as *const (), ptr::null_mut());
         signal_connect(btn_print, "clicked", on_print_clicked as *const (), ptr::null_mut());
         signal_connect(btn_clear, "clicked", on_clear_clicked as *const (), ptr::null_mut());
@@ -1218,7 +1355,13 @@ pub fn run() {
 
         gtk_widget_show_all(window);
         gtk_widget_grab_focus(tv_recipient);
-        app.borrow_mut().start_probe();
+        {
+            let mut st = app.borrow_mut();
+            st.start_probe();
+            if st.settings.auto_update {
+                st.start_update_check(false);
+            }
+        }
 
         gtk_main();
 

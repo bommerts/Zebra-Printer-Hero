@@ -15,7 +15,8 @@ A lightweight, native Windows app written in Rust for printing address labels di
 - **Font options**: Choose between fast native `Zebra Built-in (Font 0)` or crisp Windows TrueType fonts (`Arial`, `Segoe UI`, `Calibri`, `Georgia`, `Times New Roman`, `Verdana`, `Consolas`, `Impact`) with **Bold** and **Italic** styles.
 - **Live WYSIWYG preview**: Updates in real time as you type or switch printers, fonts, orientation, alignment, return address, or label size.
 - **Flexible layouts**: Auto-detected printer label size plus common presets (`4" x 6"`, `4" x 2"`, `3" x 2"`, `2.25" x 1.25"`, `2" x 1"`), Landscape or Portrait orientation, Auto-Fit or fixed font sizing, Left Block or Centered alignment, optional return address with divider line, and copy count (`1` to `99`).
-- **Zero external crates**: Pure Rust standard library + native Win32/COM APIs, compiling into a single standalone executable.
+- **Auto-update**: Enabled by default (`Auto-update` checkbox in the top bar). Checks GitHub Releases for newer versions on startup (or anytime via **Update**), asks for confirmation, downloads the platform installer, installs silently, and restarts the updated app.
+- **Zero external crates**: Pure Rust standard library + native Win32/COM/WinHTTP (Windows) or GTK 3/Cairo (Linux) APIs, compiling into a single standalone executable.
 
 ## Shortcuts
 

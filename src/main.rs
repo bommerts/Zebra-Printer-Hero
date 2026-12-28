@@ -14,6 +14,7 @@ mod settings;
 mod theme;
 #[cfg(windows)]
 mod ui;
+mod updater;
 mod usb;
 #[cfg(windows)]
 mod win32;
