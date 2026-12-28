@@ -312,7 +312,7 @@ mod linux_tty {
     }
 
     extern "C" {
-        pub fn open(path: *const c_char, flags: c_int) -> c_int;
+        pub fn open(path: *const c_char, flags: c_int, ...) -> c_int;
         pub fn close(fd: c_int) -> c_int;
         pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;

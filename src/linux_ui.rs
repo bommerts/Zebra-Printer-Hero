@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_int, c_void, CStr};
 use std::mem;
 use std::ptr;
 use std::rc::Rc;
@@ -14,13 +14,13 @@ use crate::orgbro::print_orgbro_label;
 use crate::settings::{load_settings, save_settings, AppSettings};
 use crate::usb::{discover_all_printers, send_zpl, PrinterKind, PrinterStatus};
 use crate::zpl::{
-    build_layout, normalize_lines, render_zpl, Alignment, FontFamily, FontSizePreset, LabelLayout,
+    build_layout, normalize_lines, render_zpl, Alignment, FontFamily, FontSizePreset,
     LabelRequest, LabelSizePreset, Orientation,
 };
 
 enum BgEvent {
     ProbeDone { printers: Vec<PrinterStatus> },
-    PrintDone { ok: bool, message: String },
+    PrintDone { message: String },
 }
 
 struct LinuxApp {
@@ -31,7 +31,6 @@ struct LinuxApp {
     combo_recent: *mut c_void,
     check_return: *mut c_void,
     combo_saved_return: *mut c_void,
-    btn_save_return: *mut c_void,
     tv_return: *mut c_void,
     combo_size: *mut c_void,
     combo_orient: *mut c_void,
@@ -342,12 +341,10 @@ impl LinuxApp {
                 Ok(_) => {
                     let noun = if copies == 1 { "label" } else { "labels" };
                     BgEvent::PrintDone {
-                        ok: true,
                         message: format!("Printed {copies} {noun} to {model}."),
                     }
                 }
                 Err(err) => BgEvent::PrintDone {
-                    ok: false,
                     message: format!("Print failed: {err}"),
                 },
             };
@@ -482,7 +479,7 @@ unsafe extern "C" fn on_bg_idle(_data: gpointer) -> gboolean {
                         app.set_status("Shortcut: Ctrl+Enter or Ctrl+P to print, F5 to refresh.");
                     }
                 }
-                BgEvent::PrintDone { ok: _, message } => {
+                BgEvent::PrintDone { message } => {
                     app.printing = false;
                     app.update_controls_and_preview();
                     app.set_status(&message);
@@ -929,17 +926,17 @@ unsafe fn show_linux_address_book(app: &mut LinuxApp, start_on_returns: bool) {
     });
     let ptr_st: gpointer = &mut *st as *mut BookDlgState as gpointer;
 
-    signal_connect(btn_tab_recip, "clicked", mem::transmute(book_on_tab_recip as usize), ptr_st);
-    signal_connect(btn_tab_ret, "clicked", mem::transmute(book_on_tab_ret as usize), ptr_st);
-    signal_connect(entry_search, "changed", mem::transmute(book_on_search as usize), ptr_st);
-    signal_connect(list_box, "row-selected", mem::transmute(book_on_row_selected as usize), ptr_st);
-    signal_connect(btn_new, "clicked", mem::transmute(book_on_new as usize), ptr_st);
-    signal_connect(btn_save, "clicked", mem::transmute(book_on_save as usize), ptr_st);
-    signal_connect(btn_del, "clicked", mem::transmute(book_on_delete as usize), ptr_st);
-    signal_connect(btn_grab, "clicked", mem::transmute(book_on_grab as usize), ptr_st);
-    signal_connect(btn_use_recip, "clicked", mem::transmute(book_on_use_recip as usize), ptr_st);
-    signal_connect(btn_use_ret, "clicked", mem::transmute(book_on_use_ret as usize), ptr_st);
-    signal_connect(btn_close, "clicked", mem::transmute(book_on_close as usize), ptr_st);
+    signal_connect(btn_tab_recip, "clicked", book_on_tab_recip as *const (), ptr_st);
+    signal_connect(btn_tab_ret, "clicked", book_on_tab_ret as *const (), ptr_st);
+    signal_connect(entry_search, "changed", book_on_search as *const (), ptr_st);
+    signal_connect(list_box, "row-selected", book_on_row_selected as *const (), ptr_st);
+    signal_connect(btn_new, "clicked", book_on_new as *const (), ptr_st);
+    signal_connect(btn_save, "clicked", book_on_save as *const (), ptr_st);
+    signal_connect(btn_del, "clicked", book_on_delete as *const (), ptr_st);
+    signal_connect(btn_grab, "clicked", book_on_grab as *const (), ptr_st);
+    signal_connect(btn_use_recip, "clicked", book_on_use_recip as *const (), ptr_st);
+    signal_connect(btn_use_ret, "clicked", book_on_use_ret as *const (), ptr_st);
+    signal_connect(btn_close, "clicked", book_on_close as *const (), ptr_st);
 
     book_rebuild_list(&mut st);
     gtk_widget_show_all(dlg);
@@ -1151,7 +1148,6 @@ pub fn run() {
             combo_recent,
             check_return,
             combo_saved_return,
-            btn_save_return,
             tv_return,
             combo_size,
             combo_orient,
@@ -1188,20 +1184,20 @@ pub fn run() {
         let buf_recip = gtk_text_view_get_buffer(tv_recipient);
         let buf_ret = gtk_text_view_get_buffer(tv_return);
 
-        signal_connect(window, "destroy", mem::transmute(on_destroy as usize), ptr::null_mut());
-        signal_connect(window, "key-press-event", mem::transmute(on_key_press as usize), ptr::null_mut());
-        signal_connect(drawing_area, "draw", mem::transmute(on_draw as usize), ptr::null_mut());
-        signal_connect(buf_recip, "changed", mem::transmute(on_text_changed as usize), ptr::null_mut());
-        signal_connect(buf_ret, "changed", mem::transmute(on_text_changed as usize), ptr::null_mut());
-        signal_connect(combo_printer, "changed", mem::transmute(on_printer_changed as usize), ptr::null_mut());
-        signal_connect(combo_recent, "changed", mem::transmute(on_recent_changed as usize), ptr::null_mut());
-        signal_connect(combo_saved_return, "changed", mem::transmute(on_saved_return_changed as usize), ptr::null_mut());
-        signal_connect(btn_save_return, "clicked", mem::transmute(on_save_return_clicked as usize), ptr::null_mut());
-        signal_connect(btn_addr_book, "clicked", mem::transmute(on_addr_book_clicked as usize), ptr::null_mut());
-        signal_connect(btn_refresh, "clicked", mem::transmute(on_refresh_clicked as usize), ptr::null_mut());
-        signal_connect(btn_print, "clicked", mem::transmute(on_print_clicked as usize), ptr::null_mut());
-        signal_connect(btn_clear, "clicked", mem::transmute(on_clear_clicked as usize), ptr::null_mut());
-        signal_connect(btn_copy_zpl, "clicked", mem::transmute(on_copy_zpl_clicked as usize), ptr::null_mut());
+        signal_connect(window, "destroy", on_destroy as *const (), ptr::null_mut());
+        signal_connect(window, "key-press-event", on_key_press as *const (), ptr::null_mut());
+        signal_connect(drawing_area, "draw", on_draw as *const (), ptr::null_mut());
+        signal_connect(buf_recip, "changed", on_text_changed as *const (), ptr::null_mut());
+        signal_connect(buf_ret, "changed", on_text_changed as *const (), ptr::null_mut());
+        signal_connect(combo_printer, "changed", on_printer_changed as *const (), ptr::null_mut());
+        signal_connect(combo_recent, "changed", on_recent_changed as *const (), ptr::null_mut());
+        signal_connect(combo_saved_return, "changed", on_saved_return_changed as *const (), ptr::null_mut());
+        signal_connect(btn_save_return, "clicked", on_save_return_clicked as *const (), ptr::null_mut());
+        signal_connect(btn_addr_book, "clicked", on_addr_book_clicked as *const (), ptr::null_mut());
+        signal_connect(btn_refresh, "clicked", on_refresh_clicked as *const (), ptr::null_mut());
+        signal_connect(btn_print, "clicked", on_print_clicked as *const (), ptr::null_mut());
+        signal_connect(btn_clear, "clicked", on_clear_clicked as *const (), ptr::null_mut());
+        signal_connect(btn_copy_zpl, "clicked", on_copy_zpl_clicked as *const (), ptr::null_mut());
         for w in [
             check_return,
             combo_size,
@@ -1217,7 +1213,7 @@ pub fn run() {
             } else {
                 "changed"
             };
-            signal_connect(w, sig, mem::transmute(on_option_changed as usize), ptr::null_mut());
+            signal_connect(w, sig, on_option_changed as *const (), ptr::null_mut());
         }
 
         gtk_widget_show_all(window);

@@ -423,7 +423,7 @@ mod linux_usblp {
     }
 
     extern "C" {
-        fn open(path: *const std::ffi::c_char, flags: c_int) -> c_int;
+        fn open(path: *const std::ffi::c_char, flags: c_int, ...) -> c_int;
         fn close(fd: c_int) -> c_int;
         fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;

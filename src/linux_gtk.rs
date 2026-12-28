@@ -1,5 +1,5 @@
 #![cfg(target_os = "linux")]
-#![allow(non_camel_case_types, non_snake_case, dead_code)]
+#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
 
 use std::ffi::{c_char, c_double, c_int, c_uint, c_void, CString};
 
@@ -254,11 +254,12 @@ pub struct GList {
 pub unsafe fn signal_connect(
     instance: *mut c_void,
     signal: &str,
-    cb: GCallback,
+    cb: *const (),
     data: gpointer,
 ) {
     let sig = cstr(signal);
-    g_signal_connect_data(instance, sig.as_ptr(), cb, data, std::ptr::null_mut(), 0);
+    let func: GCallback = std::mem::transmute(cb);
+    g_signal_connect_data(instance, sig.as_ptr(), func, data, std::ptr::null_mut(), 0);
 }
 
 pub unsafe fn pango_font_string(family_name: &str, bold: bool, italic: bool) -> String {
