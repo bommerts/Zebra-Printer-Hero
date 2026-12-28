@@ -61,9 +61,10 @@ pub const WM_DRAWITEM: UINT = 0x002B;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_COMMAND: UINT = 0x0111;
 pub const WM_TIMER: UINT = 0x0113;
-pub const WM_CTLCOLORSTATIC: UINT = 0x0138;
-pub const WM_CTLCOLORBTN: UINT = 0x0135;
 pub const WM_CTLCOLOREDIT: UINT = 0x0133;
+pub const WM_CTLCOLORLISTBOX: UINT = 0x0134;
+pub const WM_CTLCOLORBTN: UINT = 0x0135;
+pub const WM_CTLCOLORSTATIC: UINT = 0x0138;
 pub const WM_DEVICECHANGE: UINT = 0x0219;
 pub const WM_DPICHANGED: UINT = 0x02E0;
 pub const WM_MOUSEMOVE: UINT = 0x0200;
@@ -1044,4 +1045,10 @@ extern "system" {
         pvAttribute: *const c_void,
         cbAttribute: DWORD,
     ) -> LONG;
+
+    pub fn SetWindowTheme(
+        hwnd: HWND,
+        pszSubAppName: *const u16,
+        pszSubIdList: *const u16,
+    ) -> HRESULT;
 }

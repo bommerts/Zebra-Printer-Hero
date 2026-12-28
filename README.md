@@ -15,7 +15,8 @@ A lightweight, native Windows app written in Rust for printing address labels di
 - **Font options**: Choose between fast native `Zebra Built-in (Font 0)` or crisp Windows TrueType fonts (`Arial`, `Segoe UI`, `Calibri`, `Georgia`, `Times New Roman`, `Verdana`, `Consolas`, `Impact`) with **Bold** and **Italic** styles.
 - **Live WYSIWYG preview**: Updates in real time as you type or switch printers, fonts, orientation, alignment, return address, or label size.
 - **Flexible layouts**: Auto-detected printer label size plus common presets (`4" x 6"`, `4" x 2"`, `3" x 2"`, `2.25" x 1.25"`, `2" x 1"`), Landscape or Portrait orientation, Auto-Fit or fixed font sizing, Left Block or Centered alignment, optional return address with divider line, and copy count (`1` to `99`).
-- **Auto-update**: Enabled by default (`Auto-update` checkbox in the top bar). Checks GitHub Releases for newer versions on startup (or anytime via **Update**), asks for confirmation, downloads the platform installer, installs silently, and restarts the updated app.
+- **Dark mode (default)**: Clean dark theme enabled out of the box across the main window and Address Book, with a **Dark** toggle in the top bar to switch between dark and light anytime.
+- **App auto-update**: Enabled by default (`App auto-update` checkbox in the top bar). Checks GitHub Releases for newer versions of the Zebra Printer Hero app itself (not printer firmware), asks for confirmation, downloads the platform installer, installs silently, and restarts the updated app.
 - **Zero external crates**: Pure Rust standard library + native Win32/COM/WinHTTP (Windows) or GTK 3/Cairo (Linux) APIs, compiling into a single standalone executable.
 
 ## Shortcuts
@@ -28,10 +29,10 @@ A lightweight, native Windows app written in Rust for printing address labels di
 
 Download the latest installers from [GitHub Releases](https://github.com/bommerts/Zebra-Printer-Hero/releases):
 
-- **Windows (x64)**: Run `ZebraPrinterHero-0.1.0-win-x64-Setup.exe` (no admin rights or printer drivers required).
+- **Windows (x64)**: Run `ZebraPrinterHero-0.1.1-win-x64-Setup.exe` (no admin rights or printer drivers required).
 - **Debian / Ubuntu (amd64)**:
   ```bash
-  sudo apt install ./zebra-printer-hero_0.1.0_amd64.deb
+  sudo apt install ./zebra-printer-hero_0.1.1_amd64.deb
   ```
   Includes udev rules for non-root USB printing to Zebra ZPL and ORGBRO X3 printers, plus a desktop menu entry.
 

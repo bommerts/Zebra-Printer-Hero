@@ -48,6 +48,7 @@ struct OutlookResult {
 struct DialogState {
     hwnd: HWND,
     dpi: u32,
+    palette: ThemePalette,
     tab: BookTab,
     settings: AppSettings,
     current_recipient: String,
@@ -89,7 +90,7 @@ struct DialogState {
     font_bold: HFONT,
     font_small: HFONT,
     brush_bg: HBRUSH,
-    brush_white: HBRUSH,
+    brush_surface: HBRUSH,
 }
 
 impl DialogState {
@@ -482,10 +483,10 @@ impl DialogState {
             FillRect(hdc, &client, self.brush_bg);
 
             // Top tab header bar
-            let hbr = CreateSolidBrush(COL_HEADER_BG);
+            let hbr = CreateSolidBrush(self.palette.header_bg);
             FillRect(hdc, &self.header_rect, hbr);
             DeleteObject(hbr);
-            let pen = CreatePen(PS_SOLID, 1, COL_BORDER);
+            let pen = CreatePen(PS_SOLID, 1, self.palette.border);
             let old_p = SelectObject(hdc, pen);
             MoveToEx(hdc, self.header_rect.left, self.header_rect.bottom - 1, ptr::null_mut());
             LineTo(hdc, self.header_rect.right, self.header_rect.bottom - 1);
@@ -497,9 +498,9 @@ impl DialogState {
             SetTextColor(
                 hdc,
                 if self.status_is_error {
-                    COL_RED
+                    self.palette.red
                 } else {
-                    COL_MUTED
+                    self.palette.muted
                 },
             );
             let old_f = SelectObject(hdc, self.font_small);
@@ -532,8 +533,8 @@ impl Drop for DialogState {
             if !self.brush_bg.is_null() {
                 DeleteObject(self.brush_bg);
             }
-            if !self.brush_white.is_null() {
-                DeleteObject(self.brush_white);
+            if !self.brush_surface.is_null() {
+                DeleteObject(self.brush_surface);
             }
         }
     }
@@ -588,17 +589,17 @@ unsafe extern "system" fn dlg_proc(
             if let Some(st) = get_dlg_state(hwnd) {
                 let hdc = wparam as HDC;
                 SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, COL_TEXT);
+                SetTextColor(hdc, st.palette.text);
                 return st.brush_bg as LRESULT;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        WM_CTLCOLOREDIT => {
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             if let Some(st) = get_dlg_state(hwnd) {
                 let hdc = wparam as HDC;
-                SetBkColor(hdc, COL_SURFACE);
-                SetTextColor(hdc, COL_TEXT);
-                return st.brush_white as LRESULT;
+                SetBkColor(hdc, st.palette.surface);
+                SetTextColor(hdc, st.palette.text);
+                return st.brush_surface as LRESULT;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -630,7 +631,7 @@ unsafe extern "system" fn dlg_proc(
                     }
                     _ => ButtonVariant::Secondary,
                 };
-                draw_styled_button(dis, variant, st.dpi, st.font_ui, st.font_bold);
+                draw_styled_button(dis, variant, &st.palette, st.dpi, st.font_ui, st.font_bold);
                 return 1;
             }
             0
@@ -877,6 +878,10 @@ pub fn show_address_book(
             return BookSelection::None;
         }
 
+        let dark = settings.dark_mode;
+        let palette = ThemePalette::for_mode(dark);
+        apply_window_dark_mode(hwnd, dark);
+
         let pref: DWORD = 2;
         DwmSetWindowAttribute(
             hwnd,
@@ -892,6 +897,7 @@ pub fn show_address_book(
         let state = Box::new(DialogState {
             hwnd,
             dpi,
+            palette,
             tab: initial_tab,
             settings: settings.clone(),
             current_recipient: current_recipient.to_string(),
@@ -928,9 +934,18 @@ pub fn show_address_book(
             font_ui,
             font_bold,
             font_small,
-            brush_bg: CreateSolidBrush(COL_BG),
-            brush_white: CreateSolidBrush(COL_SURFACE),
+            brush_bg: CreateSolidBrush(palette.bg),
+            brush_surface: CreateSolidBrush(palette.surface),
         });
+
+        for ctrl in [
+            state.edit_search,
+            state.list_entries,
+            state.edit_name,
+            state.edit_addr,
+        ] {
+            apply_control_theme(ctrl, ControlKind::EditOrList, dark);
+        }
 
         let cue = to_wide("Search by name, company, or address...");
         SendMessageW(state.edit_search, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);

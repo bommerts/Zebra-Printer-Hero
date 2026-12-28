@@ -1,24 +1,91 @@
+use std::mem;
 use std::ptr;
 
 use crate::win32::*;
 
-// Shared Zebra Printer Hero light palette
-pub const COL_BG: COLORREF = rgb(244, 246, 249);
-pub const COL_HEADER_BG: COLORREF = rgb(255, 255, 255);
-pub const COL_MAT_BG: COLORREF = rgb(232, 237, 244);
-pub const COL_SURFACE: COLORREF = rgb(255, 255, 255);
-pub const COL_BORDER: COLORREF = rgb(212, 218, 228);
-pub const COL_TEXT: COLORREF = rgb(17, 24, 39);
-pub const COL_MUTED: COLORREF = rgb(75, 85, 99);
-pub const COL_ACCENT: COLORREF = rgb(29, 78, 216);
-pub const COL_ACCENT_PRESSED: COLORREF = rgb(30, 64, 175);
-pub const COL_ACCENT_DISABLED: COLORREF = rgb(147, 197, 253);
-pub const COL_SEC_PRESSED: COLORREF = rgb(229, 231, 235);
-pub const COL_TAB_ACTIVE_BG: COLORREF = rgb(219, 234, 254);
-pub const COL_TAB_ACTIVE_TEXT: COLORREF = rgb(30, 64, 175);
-pub const COL_GREEN: COLORREF = rgb(22, 163, 74);
-pub const COL_AMBER: COLORREF = rgb(217, 119, 6);
-pub const COL_RED: COLORREF = rgb(220, 38, 38);
+#[derive(Clone, Copy)]
+pub struct ThemePalette {
+    pub bg: COLORREF,
+    pub header_bg: COLORREF,
+    pub mat_bg: COLORREF,
+    pub surface: COLORREF,
+    pub surface_disabled: COLORREF,
+    pub border: COLORREF,
+    pub text: COLORREF,
+    pub text_disabled: COLORREF,
+    pub muted: COLORREF,
+    pub accent: COLORREF,
+    pub accent_pressed: COLORREF,
+    pub accent_disabled: COLORREF,
+    pub sec_pressed: COLORREF,
+    pub tab_active_bg: COLORREF,
+    pub tab_active_text: COLORREF,
+    pub label_shadow: COLORREF,
+    pub label_border: COLORREF,
+    pub green: COLORREF,
+    pub amber: COLORREF,
+    pub red: COLORREF,
+}
+
+impl ThemePalette {
+    pub const fn for_mode(dark: bool) -> Self {
+        if dark {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+
+    pub const fn dark() -> Self {
+        Self {
+            bg: rgb(24, 26, 31),
+            header_bg: rgb(32, 35, 42),
+            mat_bg: rgb(17, 19, 24),
+            surface: rgb(38, 42, 51),
+            surface_disabled: rgb(31, 34, 41),
+            border: rgb(58, 64, 77),
+            text: rgb(241, 245, 249),
+            text_disabled: rgb(113, 122, 138),
+            muted: rgb(156, 163, 175),
+            accent: rgb(37, 99, 235),
+            accent_pressed: rgb(29, 78, 216),
+            accent_disabled: rgb(30, 58, 95),
+            sec_pressed: rgb(52, 58, 70),
+            tab_active_bg: rgb(30, 58, 95),
+            tab_active_text: rgb(147, 197, 253),
+            label_shadow: rgb(9, 11, 15),
+            label_border: rgb(71, 85, 105),
+            green: rgb(34, 197, 94),
+            amber: rgb(245, 158, 11),
+            red: rgb(239, 68, 68),
+        }
+    }
+
+    pub const fn light() -> Self {
+        Self {
+            bg: rgb(244, 246, 249),
+            header_bg: rgb(255, 255, 255),
+            mat_bg: rgb(232, 237, 244),
+            surface: rgb(255, 255, 255),
+            surface_disabled: rgb(241, 245, 249),
+            border: rgb(212, 218, 228),
+            text: rgb(17, 24, 39),
+            text_disabled: rgb(148, 163, 184),
+            muted: rgb(75, 85, 99),
+            accent: rgb(29, 78, 216),
+            accent_pressed: rgb(30, 64, 175),
+            accent_disabled: rgb(147, 197, 253),
+            sec_pressed: rgb(229, 231, 235),
+            tab_active_bg: rgb(219, 234, 254),
+            tab_active_text: rgb(30, 64, 175),
+            label_shadow: rgb(203, 213, 225),
+            label_border: rgb(180, 190, 205),
+            green: rgb(22, 163, 74),
+            amber: rgb(217, 119, 6),
+            red: rgb(220, 38, 38),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -27,6 +94,53 @@ pub enum ButtonVariant {
     HeaderSecondary,
     TabActive,
     TabInactive,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    Checkbox,
+    ComboBox,
+    EditOrList,
+}
+
+pub unsafe fn apply_window_dark_mode(hwnd: HWND, dark: bool) {
+    let val: BOOL = if dark { 1 } else { 0 };
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &val as *const BOOL as *const std::ffi::c_void,
+        mem::size_of::<BOOL>() as DWORD,
+    );
+}
+
+pub unsafe fn apply_control_theme(ctrl: HWND, kind: ControlKind, dark: bool) {
+    if ctrl.is_null() {
+        return;
+    }
+    match (kind, dark) {
+        (ControlKind::Checkbox, true) => {
+            // Classic checkbox rendering lets WM_CTLCOLORSTATIC draw bright text in dark mode
+            let empty = to_wide("");
+            SetWindowTheme(ctrl, empty.as_ptr(), empty.as_ptr());
+        }
+        (ControlKind::Checkbox, false) => {
+            SetWindowTheme(ctrl, ptr::null(), ptr::null());
+        }
+        (ControlKind::ComboBox, true) => {
+            let theme = to_wide("DarkMode_CFD");
+            SetWindowTheme(ctrl, theme.as_ptr(), ptr::null());
+        }
+        (ControlKind::ComboBox, false) => {
+            SetWindowTheme(ctrl, ptr::null(), ptr::null());
+        }
+        (ControlKind::EditOrList, true) => {
+            let theme = to_wide("DarkMode_Explorer");
+            SetWindowTheme(ctrl, theme.as_ptr(), ptr::null());
+        }
+        (ControlKind::EditOrList, false) => {
+            SetWindowTheme(ctrl, ptr::null(), ptr::null());
+        }
+    }
 }
 
 pub fn scale_dpi(px: i32, dpi: u32) -> i32 {
@@ -117,6 +231,7 @@ pub unsafe fn create_child(
 pub unsafe fn draw_styled_button(
     dis: &DRAWITEMSTRUCT,
     variant: ButtonVariant,
+    pal: &ThemePalette,
     dpi: u32,
     font_ui: HFONT,
     font_bold: HFONT,
@@ -128,56 +243,50 @@ pub unsafe fn draw_styled_button(
     let (bg, border, fg, parent_col, use_bold) = match variant {
         ButtonVariant::Primary => {
             let (b, f) = if disabled {
-                (COL_ACCENT_DISABLED, rgb(255, 255, 255))
+                (pal.accent_disabled, rgb(226, 232, 240))
             } else if pressed {
-                (COL_ACCENT_PRESSED, rgb(255, 255, 255))
+                (pal.accent_pressed, rgb(255, 255, 255))
             } else {
-                (COL_ACCENT, rgb(255, 255, 255))
+                (pal.accent, rgb(255, 255, 255))
             };
-            (b, b, f, COL_BG, true)
+            (b, b, f, pal.bg, true)
         }
         ButtonVariant::Secondary => {
             if disabled {
-                (rgb(241, 245, 249), COL_BORDER, rgb(148, 163, 184), COL_BG, false)
+                (pal.surface_disabled, pal.border, pal.text_disabled, pal.bg, false)
             } else if pressed {
-                (COL_SEC_PRESSED, rgb(148, 163, 184), COL_TEXT, COL_BG, false)
+                (pal.sec_pressed, pal.border, pal.text, pal.bg, false)
             } else {
-                (COL_SURFACE, COL_BORDER, COL_TEXT, COL_BG, false)
+                (pal.surface, pal.border, pal.text, pal.bg, false)
             }
         }
         ButtonVariant::HeaderSecondary => {
             if disabled {
                 (
-                    rgb(241, 245, 249),
-                    COL_BORDER,
-                    rgb(148, 163, 184),
-                    COL_HEADER_BG,
+                    pal.surface_disabled,
+                    pal.border,
+                    pal.text_disabled,
+                    pal.header_bg,
                     false,
                 )
             } else if pressed {
-                (
-                    COL_SEC_PRESSED,
-                    rgb(148, 163, 184),
-                    COL_TEXT,
-                    COL_HEADER_BG,
-                    false,
-                )
+                (pal.sec_pressed, pal.border, pal.text, pal.header_bg, false)
             } else {
-                (COL_SURFACE, COL_BORDER, COL_TEXT, COL_HEADER_BG, false)
+                (pal.surface, pal.border, pal.text, pal.header_bg, false)
             }
         }
         ButtonVariant::TabActive => (
-            COL_TAB_ACTIVE_BG,
-            COL_ACCENT,
-            COL_TAB_ACTIVE_TEXT,
-            COL_HEADER_BG,
+            pal.tab_active_bg,
+            pal.accent,
+            pal.tab_active_text,
+            pal.header_bg,
             true,
         ),
         ButtonVariant::TabInactive => {
             if pressed {
-                (COL_SEC_PRESSED, COL_BORDER, COL_TEXT, COL_HEADER_BG, false)
+                (pal.sec_pressed, pal.border, pal.text, pal.header_bg, false)
             } else {
-                (COL_HEADER_BG, COL_BORDER, COL_MUTED, COL_HEADER_BG, false)
+                (pal.header_bg, pal.border, pal.muted, pal.header_bg, false)
             }
         }
     };
@@ -189,9 +298,9 @@ pub unsafe fn draw_styled_button(
     let br = CreateSolidBrush(bg);
     let pen_col = if focused && !disabled {
         if variant == ButtonVariant::Primary {
-            rgb(15, 23, 42)
+            rgb(255, 255, 255)
         } else {
-            COL_ACCENT
+            pal.accent
         }
     } else {
         border

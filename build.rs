@@ -24,6 +24,7 @@ fn build_windows() {
         "kernel32",
         "advapi32",
         "dwmapi",
+        "uxtheme",
         "shell32",
         "ole32",
         "oleaut32",
@@ -150,15 +151,6 @@ fn find_rc_exe() -> Option<PathBuf> {
 }
 
 fn build_linux() {
-    for lib in [
-        "gtk-3",
-        "gdk-3",
-        "glib-2.0",
-        "gobject-2.0",
-        "cairo",
-        "pango-1.0",
-        "pangocairo-1.0",
-    ] {
-        println!("cargo:rustc-link-lib={lib}");
-    }
+    // GTK 3, Cairo, and Pango are loaded dynamically at runtime via dlopen
+    println!("cargo:rustc-link-lib=dl");
 }

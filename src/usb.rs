@@ -56,6 +56,7 @@ pub struct PrinterStatus {
 }
 
 impl PrinterStatus {
+    #[allow(dead_code)]
     pub fn is_ready(&self) -> bool {
         !self.paper_out && !self.paused && !self.head_open && !self.ribbon_out
     }

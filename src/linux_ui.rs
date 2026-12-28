@@ -39,6 +39,7 @@ struct LinuxApp {
     combo_printer: *mut c_void,
     check_auto_update: *mut c_void,
     btn_check_update: *mut c_void,
+    check_dark_mode: *mut c_void,
     btn_refresh: *mut c_void,
     tv_recipient: *mut c_void,
     combo_recent: *mut c_void,
@@ -180,6 +181,11 @@ impl LinuxApp {
         self.settings.alignment = req.alignment;
         self.settings.auto_update =
             unsafe { gtk_toggle_button_get_active(self.check_auto_update) != 0 };
+        self.settings.dark_mode =
+            unsafe { gtk_toggle_button_get_active(self.check_dark_mode) != 0 };
+        unsafe {
+            set_gtk_dark_theme(self.settings.dark_mode);
+        }
         save_settings(&self.settings);
     }
 
@@ -302,7 +308,7 @@ impl LinuxApp {
         self.updating = true;
         self.update_controls_and_preview();
         if manual {
-            self.set_status("Checking GitHub for updates...");
+            self.set_status("Checking for Zebra Printer Hero app updates...");
         }
         let events = Arc::clone(&self.events);
         thread::spawn(move || {
@@ -319,7 +325,7 @@ impl LinuxApp {
     fn start_update_install(&mut self, info: ReleaseInfo) {
         self.updating = true;
         self.update_controls_and_preview();
-        self.set_status(&format!("Downloading Zebra Printer Hero {}...", info.version));
+        self.set_status(&format!("Downloading Zebra Printer Hero app {}...", info.version));
         let events = Arc::clone(&self.events);
         thread::spawn(move || {
             let result = download_installer(&info).and_then(|path| {
@@ -425,7 +431,11 @@ impl LinuxApp {
 
         unsafe {
             // Mat background
-            cairo_set_source_rgb(cr, 0.91, 0.93, 0.96);
+            if self.settings.dark_mode {
+                cairo_set_source_rgb(cr, 0.07, 0.08, 0.10);
+            } else {
+                cairo_set_source_rgb(cr, 0.91, 0.93, 0.96);
+            }
             cairo_rectangle(cr, 0.0, 0.0, alloc_w as f64, alloc_h as f64);
             cairo_fill(cr);
 
@@ -442,7 +452,11 @@ impl LinuxApp {
             let ly = (alloc_h as f64 - dh) / 2.0;
 
             // Shadow
-            cairo_set_source_rgb(cr, 0.80, 0.84, 0.89);
+            if self.settings.dark_mode {
+                cairo_set_source_rgb(cr, 0.03, 0.04, 0.05);
+            } else {
+                cairo_set_source_rgb(cr, 0.80, 0.84, 0.89);
+            }
             cairo_rectangle(cr, lx + 4.0, ly + 4.0, dw, dh);
             cairo_fill(cr);
 
@@ -550,20 +564,22 @@ unsafe extern "C" fn on_bg_idle(_data: gpointer) -> gboolean {
                             if confirmed {
                                 app.start_update_install(info);
                             } else {
-                                app.set_status("Update skipped. Click Update anytime to install.");
+                                app.set_status(
+                                    "App update skipped. Click App Update anytime to install.",
+                                );
                             }
                         }
                         Ok(None) => {
                             if manual {
                                 app.set_status(&format!(
-                                    "Zebra Printer Hero {} is up to date.",
+                                    "Zebra Printer Hero app {} is up to date.",
                                     CURRENT_VERSION
                                 ));
                             }
                         }
                         Err(err) => {
                             if manual {
-                                app.set_status(&format!("Update check failed: {err}"));
+                                app.set_status(&format!("App update check failed: {err}"));
                             }
                         }
                     }
@@ -693,12 +709,12 @@ unsafe extern "C" fn on_addr_book_clicked(_w: *mut c_void, _d: gpointer) {
 
 unsafe fn confirm_linux_update(parent: *mut c_void, new_ver: &str) -> bool {
     let dlg = gtk_dialog_new();
-    gtk_window_set_title(dlg, cstr("Update Available - Zebra Printer Hero").as_ptr());
+    gtk_window_set_title(dlg, cstr("App Update Available - Zebra Printer Hero").as_ptr());
     gtk_window_set_transient_for(dlg, parent);
     gtk_window_set_modal(dlg, 1);
     let area = gtk_dialog_get_content_area(dlg);
     let msg = cstr(&format!(
-        "Zebra Printer Hero {new_ver} is available (you have {CURRENT_VERSION}).\n\nDownload, install, and restart now?"
+        "A newer version of the Zebra Printer Hero app ({new_ver}) is available (you have {CURRENT_VERSION}).\nThis updates the desktop app only, not your printer's firmware.\n\nDownload, install, and restart the app now?"
     ));
     let lbl = gtk_label_new(msg.as_ptr());
     gtk_widget_set_margin_start(lbl, 16);
@@ -1091,11 +1107,12 @@ pub fn run() {
         gtk_init(ptr::null_mut(), ptr::null_mut());
 
         let settings = load_settings();
+        set_gtk_dark_theme(settings.dark_mode);
 
         let window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
         let title = cstr(&format!("Zebra Printer Hero {}", env!("CARGO_PKG_VERSION")));
         gtk_window_set_title(window, title.as_ptr());
-        gtk_window_set_default_size(window, 1000, 680);
+        gtk_window_set_default_size(window, 1040, 680);
 
         let icon_path = cstr("/usr/share/icons/hicolor/256x256/apps/zebra-printer-hero.png");
         let _ = gtk_window_set_icon_from_file(window, icon_path.as_ptr(), ptr::null_mut());
@@ -1107,12 +1124,15 @@ pub fn run() {
         let header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
         gtk_container_set_border_width(header, 10);
         let combo_printer = gtk_combo_box_text_new();
-        let check_auto_update = gtk_check_button_new_with_label(cstr("Auto-update").as_ptr());
+        let check_auto_update = gtk_check_button_new_with_label(cstr("App auto-update").as_ptr());
         gtk_toggle_button_set_active(check_auto_update, if settings.auto_update { 1 } else { 0 });
-        let btn_check_update = gtk_button_new_with_label(cstr("Update").as_ptr());
+        let btn_check_update = gtk_button_new_with_label(cstr("App Update").as_ptr());
+        let check_dark_mode = gtk_check_button_new_with_label(cstr("Dark").as_ptr());
+        gtk_toggle_button_set_active(check_dark_mode, if settings.dark_mode { 1 } else { 0 });
         let btn_refresh = gtk_button_new_with_label(cstr("Refresh").as_ptr());
         gtk_box_pack_start(header, combo_printer, 1, 1, 0);
         gtk_box_pack_end(header, btn_refresh, 0, 0, 0);
+        gtk_box_pack_end(header, check_dark_mode, 0, 0, 0);
         gtk_box_pack_end(header, btn_check_update, 0, 0, 0);
         gtk_box_pack_end(header, check_auto_update, 0, 0, 0);
         gtk_box_pack_start(outer, header, 0, 0, 0);
@@ -1277,6 +1297,7 @@ pub fn run() {
             combo_printer,
             check_auto_update,
             btn_check_update,
+            check_dark_mode,
             btn_refresh,
             tv_recipient,
             combo_recent,
@@ -1331,6 +1352,7 @@ pub fn run() {
         signal_connect(btn_addr_book, "clicked", on_addr_book_clicked as *const (), ptr::null_mut());
         signal_connect(btn_check_update, "clicked", on_update_clicked as *const (), ptr::null_mut());
         signal_connect(check_auto_update, "toggled", on_option_changed as *const (), ptr::null_mut());
+        signal_connect(check_dark_mode, "toggled", on_option_changed as *const (), ptr::null_mut());
         signal_connect(btn_refresh, "clicked", on_refresh_clicked as *const (), ptr::null_mut());
         signal_connect(btn_print, "clicked", on_print_clicked as *const (), ptr::null_mut());
         signal_connect(btn_clear, "clicked", on_clear_clicked as *const (), ptr::null_mut());

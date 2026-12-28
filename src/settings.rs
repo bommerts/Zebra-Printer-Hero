@@ -65,6 +65,7 @@ pub struct AppSettings {
     pub font_size: FontSizePreset,
     pub alignment: Alignment,
     pub auto_update: bool,
+    pub dark_mode: bool,
     pub recent_addresses: Vec<String>,
     pub saved_recipients: Vec<AddressEntry>,
     pub saved_returns: Vec<AddressEntry>,
@@ -83,6 +84,7 @@ impl Default for AppSettings {
             font_size: FontSizePreset::AutoFit,
             alignment: Alignment::LeftBlock,
             auto_update: true,
+            dark_mode: true,
             recent_addresses: Vec::new(),
             saved_recipients: Vec::new(),
             saved_returns: Vec::new(),
@@ -141,6 +143,10 @@ impl AppSettings {
         out.push_str(&format!(
             "auto_update={}\n",
             if self.auto_update { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "dark_mode={}\n",
+            if self.dark_mode { 1 } else { 0 }
         ));
         let ret_bounded: String = normalize_newlines(&self.return_address)
             .chars()
@@ -203,6 +209,7 @@ impl AppSettings {
                     }
                 }
                 "auto_update" => s.auto_update = v.trim() != "0",
+                "dark_mode" => s.dark_mode = v.trim() != "0",
                 "return_address" => {
                     s.return_address = unescape_ini(v).chars().take(MAX_ADDRESS_CHARS).collect();
                 }
@@ -419,6 +426,7 @@ mod tests {
             font_size: FontSizePreset::Large,
             alignment: Alignment::Center,
             auto_update: false,
+            dark_mode: false,
             recent_addresses: Vec::new(),
             saved_recipients: Vec::new(),
             saved_returns: Vec::new(),

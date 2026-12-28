@@ -48,6 +48,7 @@ const ID_BTN_REFRESH: usize = 120;
 const ID_COMBO_PRINTER: usize = 121;
 const ID_CHECK_AUTO_UPDATE: usize = 122;
 const ID_BTN_CHECK_UPDATE: usize = 123;
+const ID_CHECK_DARK_MODE: usize = 124;
 
 enum BgEvent {
     ProbeDone {
@@ -76,6 +77,7 @@ enum DotState {
 struct AppState {
     hwnd: HWND,
     dpi: u32,
+    palette: ThemePalette,
     settings: AppSettings,
     outlook_cache: Vec<OutlookContact>,
     outlook_loaded: bool,
@@ -93,6 +95,7 @@ struct AppState {
     combo_printer: HWND,
     check_auto_update: HWND,
     btn_check_update: HWND,
+    check_dark_mode: HWND,
     lbl_recipient: HWND,
     btn_addr_book: HWND,
     btn_outlook: HWND,
@@ -132,7 +135,8 @@ struct AppState {
     font_bold: HFONT,
     font_small: HFONT,
     brush_bg: HBRUSH,
-    brush_white: HBRUSH,
+    brush_header: HBRUSH,
+    brush_surface: HBRUSH,
     app_icon: HICON,
 }
 
@@ -216,6 +220,7 @@ impl AppState {
             self.btn_refresh,
             self.check_auto_update,
             self.btn_check_update,
+            self.check_dark_mode,
         ];
         let bold = [
             self.combo_printer,
@@ -375,6 +380,93 @@ impl AppState {
         self.settings.auto_update = unsafe {
             SendMessageW(self.check_auto_update, BM_GETCHECK, 0, 0) as usize == BST_CHECKED
         };
+        self.settings.dark_mode = unsafe {
+            SendMessageW(self.check_dark_mode, BM_GETCHECK, 0, 0) as usize == BST_CHECKED
+        };
+    }
+
+    fn apply_theme(&mut self, dark: bool) {
+        self.palette = ThemePalette::for_mode(dark);
+        unsafe {
+            if !self.brush_bg.is_null() {
+                DeleteObject(self.brush_bg);
+            }
+            if !self.brush_header.is_null() {
+                DeleteObject(self.brush_header);
+            }
+            if !self.brush_surface.is_null() {
+                DeleteObject(self.brush_surface);
+            }
+            self.brush_bg = CreateSolidBrush(self.palette.bg);
+            self.brush_header = CreateSolidBrush(self.palette.header_bg);
+            self.brush_surface = CreateSolidBrush(self.palette.surface);
+
+            apply_window_dark_mode(self.hwnd, dark);
+
+            for cb in [
+                self.check_auto_update,
+                self.check_dark_mode,
+                self.check_return,
+                self.check_bold,
+                self.check_italic,
+            ] {
+                apply_control_theme(cb, ControlKind::Checkbox, dark);
+            }
+            for combo in [
+                self.combo_printer,
+                self.combo_recent,
+                self.combo_saved_return,
+                self.combo_size,
+                self.combo_orient,
+                self.combo_font_family,
+                self.combo_font_size,
+                self.combo_align,
+            ] {
+                apply_control_theme(combo, ControlKind::ComboBox, dark);
+            }
+            for ed in [self.edit_recipient, self.edit_return, self.edit_copies] {
+                apply_control_theme(ed, ControlKind::EditOrList, dark);
+            }
+
+            InvalidateRect(self.hwnd, ptr::null(), 1);
+            for ctrl in [
+                self.combo_printer,
+                self.check_auto_update,
+                self.btn_check_update,
+                self.check_dark_mode,
+                self.btn_refresh,
+                self.lbl_recipient,
+                self.btn_addr_book,
+                self.btn_outlook,
+                self.edit_recipient,
+                self.combo_recent,
+                self.check_return,
+                self.combo_saved_return,
+                self.btn_save_return,
+                self.edit_return,
+                self.lbl_size,
+                self.combo_size,
+                self.lbl_orient,
+                self.combo_orient,
+                self.lbl_font_family,
+                self.combo_font_family,
+                self.lbl_font_size,
+                self.combo_font_size,
+                self.check_bold,
+                self.check_italic,
+                self.lbl_align,
+                self.combo_align,
+                self.lbl_copies,
+                self.edit_copies,
+                self.btn_print,
+                self.btn_clear,
+                self.btn_copy_zpl,
+            ] {
+                if !ctrl.is_null() {
+                    InvalidateRect(ctrl, ptr::null(), 1);
+                }
+            }
+        }
     }
 
     fn update_button_states(&self) {
@@ -406,7 +498,7 @@ impl AppState {
         self.updating = true;
         self.update_button_states();
         if manual {
-            self.set_footer("Checking GitHub for updates...", false);
+            self.set_footer("Checking for Zebra Printer Hero app updates...", false);
         }
 
         let hwnd_raw = self.hwnd as usize;
@@ -426,7 +518,7 @@ impl AppState {
         self.updating = true;
         self.update_button_states();
         self.set_footer(
-            &format!("Downloading Zebra Printer Hero {}...", info.version),
+            &format!("Downloading Zebra Printer Hero app {}...", info.version),
             false,
         );
 
@@ -613,9 +705,10 @@ impl AppState {
         let gap = self.scale(10);
         let small_gap = self.scale(6);
         let header_h = self.scale(50);
-        let refresh_w = self.scale(82);
-        let update_w = self.scale(76);
-        let auto_w = self.scale(102);
+        let refresh_w = self.scale(76);
+        let dark_w = self.scale(56);
+        let update_w = self.scale(90);
+        let auto_w = self.scale(128);
         let refresh_h = self.scale(30);
 
         self.header_rect = RECT {
@@ -625,10 +718,11 @@ impl AppState {
             bottom: header_h,
         };
         let refresh_x = w - pad - refresh_w;
-        let update_x = refresh_x - small_gap - update_w;
+        let dark_x = refresh_x - small_gap - dark_w;
+        let update_x = dark_x - small_gap - update_w;
         let auto_x = update_x - small_gap - auto_w;
         let combo_printer_x = self.scale(38);
-        let combo_printer_w = (auto_x - gap - combo_printer_x).max(self.scale(200));
+        let combo_printer_w = (auto_x - gap - combo_printer_x).max(self.scale(180));
         unsafe {
             MoveWindow(
                 self.combo_printer,
@@ -652,6 +746,14 @@ impl AppState {
                 (header_h - refresh_h) / 2,
                 update_w,
                 refresh_h,
+                1,
+            );
+            MoveWindow(
+                self.check_dark_mode,
+                dark_x,
+                (header_h - self.scale(22)) / 2,
+                dark_w,
+                self.scale(22),
                 1,
             );
             MoveWindow(
@@ -883,11 +985,11 @@ impl AppState {
 
     unsafe fn paint_header(&self, hdc: HDC) {
         let rc = self.header_rect;
-        let header_br = CreateSolidBrush(COL_HEADER_BG);
+        let header_br = CreateSolidBrush(self.palette.header_bg);
         FillRect(hdc, &rc, header_br);
         DeleteObject(header_br);
 
-        let pen = CreatePen(PS_SOLID, 1, COL_BORDER);
+        let pen = CreatePen(PS_SOLID, 1, self.palette.border);
         let old_pen = SelectObject(hdc, pen);
         MoveToEx(hdc, rc.left, rc.bottom - 1, ptr::null_mut());
         LineTo(hdc, rc.right, rc.bottom - 1);
@@ -895,9 +997,9 @@ impl AppState {
         DeleteObject(pen);
 
         let dot_color = match self.header_dot {
-            DotState::Ready => COL_GREEN,
-            DotState::BusyOrWarn => COL_AMBER,
-            DotState::Error => COL_RED,
+            DotState::Ready => self.palette.green,
+            DotState::BusyOrWarn => self.palette.amber,
+            DotState::Error => self.palette.red,
         };
         let dot_d = self.scale(11);
         let dot_x = self.scale(18);
@@ -915,7 +1017,7 @@ impl AppState {
     unsafe fn paint_preview_title(&self, hdc: HDC, layout: &LabelLayout) {
         let mut rc = self.preview_title_rect;
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, COL_TEXT);
+        SetTextColor(hdc, self.palette.text);
         let old_font = SelectObject(hdc, self.font_bold);
         let title = to_wide("Live Label Preview");
         DrawTextW(
@@ -927,7 +1029,7 @@ impl AppState {
         );
 
         SelectObject(hdc, self.font_small);
-        SetTextColor(hdc, COL_MUTED);
+        SetTextColor(hdc, self.palette.muted);
         let orient_name = match layout.orientation {
             Orientation::Landscape => "Landscape",
             Orientation::Portrait => "Portrait",
@@ -951,8 +1053,8 @@ impl AppState {
 
     unsafe fn paint_preview_canvas(&self, hdc: HDC, layout: &LabelLayout) {
         let area = self.preview_rect;
-        let mat_br = CreateSolidBrush(COL_MAT_BG);
-        let border_pen = CreatePen(PS_SOLID, 1, COL_BORDER);
+        let mat_br = CreateSolidBrush(self.palette.mat_bg);
+        let border_pen = CreatePen(PS_SOLID, 1, self.palette.border);
         let old_br = SelectObject(hdc, mat_br);
         let old_pen = SelectObject(hdc, border_pen);
         let rad = self.scale(10);
@@ -977,7 +1079,7 @@ impl AppState {
 
         // Drop shadow
         let sh_off = self.scale(4);
-        let sh_br = CreateSolidBrush(rgb(203, 213, 225));
+        let sh_br = CreateSolidBrush(self.palette.label_shadow);
         let null_pen = GetStockObject(NULL_PEN);
         let ob = SelectObject(hdc, sh_br);
         let op = SelectObject(hdc, null_pen);
@@ -995,9 +1097,9 @@ impl AppState {
         SelectObject(hdc, ob);
         DeleteObject(sh_br);
 
-        // Thermal label stock
-        let paper_br = CreateSolidBrush(COL_SURFACE);
-        let paper_pen = CreatePen(PS_SOLID, 1, rgb(180, 190, 205));
+        // Thermal label stock (always crisp white paper)
+        let paper_br = CreateSolidBrush(rgb(255, 255, 255));
+        let paper_pen = CreatePen(PS_SOLID, 1, self.palette.label_border);
         let ob2 = SelectObject(hdc, paper_br);
         let op2 = SelectObject(hdc, paper_pen);
         RoundRect(
@@ -1114,7 +1216,14 @@ impl AppState {
     unsafe fn paint_footer(&self, hdc: HDC) {
         let mut rc = self.footer_rect;
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, if self.footer_is_error { COL_RED } else { COL_MUTED });
+        SetTextColor(
+            hdc,
+            if self.footer_is_error {
+                self.palette.red
+            } else {
+                self.palette.muted
+            },
+        );
         let old_f = SelectObject(hdc, self.font_small);
         let text = to_wide(&self.footer_text);
         DrawTextW(
@@ -1143,8 +1252,11 @@ impl Drop for AppState {
             if !self.brush_bg.is_null() {
                 DeleteObject(self.brush_bg);
             }
-            if !self.brush_white.is_null() {
-                DeleteObject(self.brush_white);
+            if !self.brush_header.is_null() {
+                DeleteObject(self.brush_header);
+            }
+            if !self.brush_surface.is_null() {
+                DeleteObject(self.brush_surface);
             }
             if !self.app_icon.is_null() {
                 DestroyIcon(self.app_icon);
@@ -1167,7 +1279,7 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
     state.check_auto_update = create_child(
         0,
         "BUTTON",
-        "Auto-update",
+        "App auto-update",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         hwnd,
         ID_CHECK_AUTO_UPDATE,
@@ -1176,10 +1288,19 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
     state.btn_check_update = create_child(
         0,
         "BUTTON",
-        "Update",
+        "App Update",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         hwnd,
         ID_BTN_CHECK_UPDATE,
+        hinst,
+    );
+    state.check_dark_mode = create_child(
+        0,
+        "BUTTON",
+        "Dark",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        hwnd,
+        ID_CHECK_DARK_MODE,
         hinst,
     );
     state.lbl_recipient = create_child(
@@ -1535,6 +1656,16 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         },
         0,
     );
+    SendMessageW(
+        state.check_dark_mode,
+        BM_SETCHECK,
+        if state.settings.dark_mode {
+            BST_CHECKED
+        } else {
+            BST_UNCHECKED
+        },
+        0,
+    );
     set_window_text(state.edit_return, &state.settings.return_address);
     EnableWindow(
         state.edit_return,
@@ -1588,10 +1719,13 @@ unsafe extern "system" fn wnd_proc(
                 SendMessageW(hwnd, WM_SETICON, ICON_SMALL, icon as LPARAM);
             }
 
+            let loaded = load_settings();
+            let palette = ThemePalette::for_mode(loaded.dark_mode);
             let state = Box::new(AppState {
                 hwnd,
                 dpi,
-                settings: load_settings(),
+                palette,
+                settings: loaded,
                 outlook_cache: Vec::new(),
                 outlook_loaded: false,
                 printers: Vec::new(),
@@ -1607,6 +1741,7 @@ unsafe extern "system" fn wnd_proc(
                 combo_printer: ptr::null_mut(),
                 check_auto_update: ptr::null_mut(),
                 btn_check_update: ptr::null_mut(),
+                check_dark_mode: ptr::null_mut(),
                 lbl_recipient: ptr::null_mut(),
                 btn_addr_book: ptr::null_mut(),
                 btn_outlook: ptr::null_mut(),
@@ -1641,8 +1776,9 @@ unsafe extern "system" fn wnd_proc(
                 font_ui: ptr::null_mut(),
                 font_bold: ptr::null_mut(),
                 font_small: ptr::null_mut(),
-                brush_bg: CreateSolidBrush(COL_BG),
-                brush_white: CreateSolidBrush(COL_SURFACE),
+                brush_bg: CreateSolidBrush(palette.bg),
+                brush_header: CreateSolidBrush(palette.header_bg),
+                brush_surface: CreateSolidBrush(palette.surface),
                 app_icon: icon,
             });
             let raw = Box::into_raw(state);
@@ -1650,7 +1786,7 @@ unsafe extern "system" fn wnd_proc(
 
             let st = &mut *raw;
             if dpi > 96 {
-                let w = st.scale(1000);
+                let w = st.scale(1040);
                 let h = st.scale(680);
                 SetWindowPos(
                     hwnd,
@@ -1663,6 +1799,8 @@ unsafe extern "system" fn wnd_proc(
                 );
             }
             init_controls(st, hinst);
+            let dark = st.settings.dark_mode;
+            st.apply_theme(dark);
             st.layout_controls();
             st.update_button_states();
             st.start_probe();
@@ -1721,20 +1859,20 @@ unsafe extern "system" fn wnd_proc(
                 let hdc = wparam as HDC;
                 let ctrl = lparam as HWND;
                 SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, COL_TEXT);
-                if ctrl == st.check_auto_update {
-                    return st.brush_white as LRESULT;
+                SetTextColor(hdc, st.palette.text);
+                if ctrl == st.check_auto_update || ctrl == st.check_dark_mode {
+                    return st.brush_header as LRESULT;
                 }
                 return st.brush_bg as LRESULT;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        WM_CTLCOLOREDIT => {
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             if let Some(st) = get_state(hwnd) {
                 let hdc = wparam as HDC;
-                SetBkColor(hdc, COL_SURFACE);
-                SetTextColor(hdc, COL_TEXT);
-                return st.brush_white as LRESULT;
+                SetBkColor(hdc, st.palette.surface);
+                SetTextColor(hdc, st.palette.text);
+                return st.brush_surface as LRESULT;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1746,7 +1884,7 @@ unsafe extern "system" fn wnd_proc(
                     ID_BTN_REFRESH | ID_BTN_CHECK_UPDATE => ButtonVariant::HeaderSecondary,
                     _ => ButtonVariant::Secondary,
                 };
-                draw_styled_button(dis, variant, st.dpi, st.font_ui, st.font_bold);
+                draw_styled_button(dis, variant, &st.palette, st.dpi, st.font_ui, st.font_bold);
                 return 1;
             }
             0
@@ -1778,6 +1916,12 @@ unsafe extern "system" fn wnd_proc(
                         st.sync_settings_from_controls();
                         save_settings(&st.settings);
                         st.invalidate_preview();
+                    }
+                    (ID_CHECK_DARK_MODE, BN_CLICKED) => {
+                        st.sync_settings_from_controls();
+                        save_settings(&st.settings);
+                        let dark = st.settings.dark_mode;
+                        st.apply_theme(dark);
                     }
                     (ID_BTN_CHECK_UPDATE, BN_CLICKED) => {
                         st.start_update_check(true);
@@ -1961,10 +2105,10 @@ unsafe extern "system" fn wnd_proc(
                             match result {
                                 Ok(Some(info)) => {
                                     let prompt = to_wide(&format!(
-                                        "Zebra Printer Hero {} is available (you have {}).\r\n\r\nDownload, silently install, and restart now?",
+                                        "A newer version of the Zebra Printer Hero app ({}) is available (you have {}).\r\nThis updates the desktop app only, not your printer's firmware.\r\n\r\nDownload, silently install, and restart the app now?",
                                         info.version, CURRENT_VERSION
                                     ));
-                                    let cap = to_wide("Update Available - Zebra Printer Hero");
+                                    let cap = to_wide("App Update Available - Zebra Printer Hero");
                                     let answer = MessageBoxW(
                                         hwnd,
                                         prompt.as_ptr(),
@@ -1975,7 +2119,7 @@ unsafe extern "system" fn wnd_proc(
                                         st.start_update_install(info);
                                     } else {
                                         st.set_footer(
-                                            "Update skipped. Click Update anytime to install.",
+                                            "App update skipped. Click App Update anytime to install.",
                                             false,
                                         );
                                     }
@@ -1984,7 +2128,7 @@ unsafe extern "system" fn wnd_proc(
                                     if manual {
                                         st.set_footer(
                                             &format!(
-                                                "Zebra Printer Hero {} is up to date.",
+                                                "Zebra Printer Hero app {} is up to date.",
                                                 CURRENT_VERSION
                                             ),
                                             false,
@@ -1993,7 +2137,7 @@ unsafe extern "system" fn wnd_proc(
                                 }
                                 Err(err) => {
                                     if manual {
-                                        st.set_footer(&format!("Update check failed: {err}"), true);
+                                        st.set_footer(&format!("App update check failed: {err}"), true);
                                     }
                                 }
                             }
@@ -2075,7 +2219,7 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1000,
+            1040,
             680,
             ptr::null_mut(),
             ptr::null_mut(),
