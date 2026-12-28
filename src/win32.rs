@@ -71,12 +71,145 @@ pub const WM_MOUSELEAVE: UINT = 0x02A3;
 pub const WM_APP: UINT = 0x8000;
 
 pub const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF_0000;
+pub const WS_POPUP: DWORD = 0x8000_0000;
+pub const WS_CAPTION: DWORD = 0x00C0_0000;
+pub const WS_SYSMENU: DWORD = 0x0008_0000;
+pub const WS_THICKFRAME: DWORD = 0x0004_0000;
 pub const WS_CHILD: DWORD = 0x4000_0000;
 pub const WS_VISIBLE: DWORD = 0x1000_0000;
 pub const WS_TABSTOP: DWORD = 0x0001_0000;
 pub const WS_VSCROLL: DWORD = 0x0020_0000;
 pub const WS_CLIPCHILDREN: DWORD = 0x0200_0000;
+pub const WS_BORDER: DWORD = 0x0080_0000;
 pub const WS_EX_CLIENTEDGE: DWORD = 0x0000_0200;
+pub const WS_EX_DLGMODALFRAME: DWORD = 0x0000_0001;
+
+pub const LBS_NOTIFY: DWORD = 0x0001;
+pub const LBS_NOINTEGRALHEIGHT: DWORD = 0x0100;
+pub const LB_ADDSTRING: UINT = 0x0180;
+pub const LB_RESETCONTENT: UINT = 0x0184;
+pub const LB_SETCURSEL: UINT = 0x0186;
+pub const LB_GETCURSEL: UINT = 0x0188;
+pub const LBN_SELCHANGE: WORD = 1;
+pub const LBN_DBLCLK: WORD = 2;
+
+pub const EM_SETCUEBANNER: UINT = 0x1501;
+
+pub const ANTIALIASED_QUALITY: DWORD = 4;
+pub const NONANTIALIASED_QUALITY: DWORD = 3;
+
+pub const VK_ESCAPE: usize = 0x1B;
+
+pub const COINIT_APARTMENTTHREADED: DWORD = 0x2;
+pub const CLSCTX_LOCAL_SERVER: DWORD = 0x4;
+pub const CLSCTX_ALL: DWORD = 0x17;
+pub const DISPATCH_METHOD: WORD = 1;
+pub const DISPATCH_PROPERTYGET: WORD = 2;
+pub const VT_EMPTY: u16 = 0;
+pub const VT_I4: u16 = 3;
+pub const VT_BSTR: u16 = 8;
+pub const VT_DISPATCH: u16 = 9;
+pub const VT_BOOL: u16 = 11;
+pub const LOCALE_USER_DEFAULT: DWORD = 0x0400;
+
+pub const MB_OK: UINT = 0x0000;
+pub const MB_YESNO: UINT = 0x0004;
+pub const MB_ICONQUESTION: UINT = 0x0020;
+pub const IDYES: i32 = 6;
+
+pub type HRESULT = i32;
+pub type BSTR = *mut u16;
+pub type DISPID = i32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SIZE {
+    pub cx: LONG,
+    pub cy: LONG,
+}
+
+#[repr(C)]
+pub struct DISPPARAMS {
+    pub rgvarg: *mut VARIANT,
+    pub rgdispidNamedArgs: *mut DISPID,
+    pub cArgs: UINT,
+    pub cNamedArgs: UINT,
+}
+
+#[repr(C)]
+pub struct VARIANT {
+    pub vt: u16,
+    pub reserved1: u16,
+    pub reserved2: u16,
+    pub reserved3: u16,
+    pub data: [usize; 2],
+}
+
+impl Default for VARIANT {
+    fn default() -> Self {
+        Self {
+            vt: VT_EMPTY,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            data: [0, 0],
+        }
+    }
+}
+
+#[repr(C)]
+pub struct IUnknownVtbl {
+    pub QueryInterface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    pub AddRef: unsafe extern "system" fn(*mut c_void) -> u32,
+    pub Release: unsafe extern "system" fn(*mut c_void) -> u32,
+}
+
+#[repr(C)]
+pub struct IDispatchVtbl {
+    pub base: IUnknownVtbl,
+    pub GetTypeInfoCount: unsafe extern "system" fn(*mut c_void, *mut UINT) -> HRESULT,
+    pub GetTypeInfo:
+        unsafe extern "system" fn(*mut c_void, UINT, DWORD, *mut *mut c_void) -> HRESULT,
+    pub GetIDsOfNames: unsafe extern "system" fn(
+        *mut c_void,
+        *const GUID,
+        *const *const u16,
+        UINT,
+        DWORD,
+        *mut DISPID,
+    ) -> HRESULT,
+    pub Invoke: unsafe extern "system" fn(
+        *mut c_void,
+        DISPID,
+        *const GUID,
+        DWORD,
+        WORD,
+        *mut DISPPARAMS,
+        *mut VARIANT,
+        *mut c_void,
+        *mut UINT,
+    ) -> HRESULT,
+}
+
+#[repr(C)]
+pub struct IDispatch {
+    pub vtbl: *const IDispatchVtbl,
+}
+
+pub const IID_NULL: GUID = GUID {
+    data1: 0,
+    data2: 0,
+    data3: 0,
+    data4: [0; 8],
+};
+
+pub const IID_IDISPATCH: GUID = GUID {
+    data1: 0x0002_0400,
+    data2: 0x0000,
+    data3: 0x0000,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
 
 pub const ES_LEFT: DWORD = 0x0000;
 pub const ES_MULTILINE: DWORD = 0x0004;
@@ -580,6 +713,9 @@ extern "system" {
     pub fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
     pub fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     pub fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+    pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+    pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
+    pub fn IsWindow(hWnd: HWND) -> BOOL;
     pub fn MoveWindow(hWnd: HWND, X: i32, Y: i32, nWidth: i32, nHeight: i32, bRepaint: BOOL) -> BOOL;
     pub fn SetWindowPos(
         hWnd: HWND,
@@ -681,6 +817,29 @@ extern "system" {
     pub fn SetTextColor(hdc: HDC, color: COLORREF) -> COLORREF;
     pub fn DrawTextW(hdc: HDC, lpchText: *const u16, cchText: i32, lprc: *mut RECT, format: UINT) -> i32;
     pub fn TextOutW(hdc: HDC, x: i32, y: i32, lpString: *const u16, c: i32) -> BOOL;
+    pub fn GetTextExtentPoint32W(hdc: HDC, lpString: *const u16, c: i32, psizl: *mut SIZE) -> BOOL;
+    pub fn IntersectClipRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+
+    pub fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: DWORD) -> HRESULT;
+    pub fn CoUninitialize();
+    pub fn CLSIDFromProgID(lpszProgID: *const u16, lpclsid: *mut GUID) -> HRESULT;
+    pub fn CoCreateInstance(
+        rclsid: *const GUID,
+        pUnkOuter: *mut c_void,
+        dwClsContext: DWORD,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> HRESULT;
+    pub fn GetActiveObject(
+        rclsid: *const GUID,
+        pvReserved: *mut c_void,
+        ppunk: *mut *mut c_void,
+    ) -> HRESULT;
+    pub fn SysAllocString(psz: *const u16) -> BSTR;
+    pub fn SysFreeString(bstrString: BSTR);
+    pub fn SysStringLen(pbstr: BSTR) -> UINT;
+    pub fn VariantInit(pvarg: *mut VARIANT);
+    pub fn VariantClear(pvarg: *mut VARIANT) -> HRESULT;
 
     pub fn OpenClipboard(hWndNewOwner: HWND) -> BOOL;
     pub fn CloseClipboard() -> BOOL;

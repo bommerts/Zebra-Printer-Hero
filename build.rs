@@ -14,6 +14,8 @@ fn main() {
         "advapi32",
         "dwmapi",
         "shell32",
+        "ole32",
+        "oleaut32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

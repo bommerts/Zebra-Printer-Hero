@@ -4,11 +4,14 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::address_book::{show_address_book, BookSelection, BookTab};
+use crate::outlook::OutlookContact;
 use crate::settings::{load_settings, save_settings, AppSettings};
+use crate::theme::*;
 use crate::usb::{discover_printers, query_printer, send_zpl, PrinterStatus};
 use crate::win32::*;
 use crate::zpl::{
-    build_layout, normalize_lines, render_zpl, Alignment, FontSizePreset, LabelLayout,
+    build_layout, normalize_lines, render_zpl, Alignment, FontFamily, FontSizePreset, LabelLayout,
     LabelRequest, LabelSizePreset, Orientation,
 };
 
@@ -20,31 +23,22 @@ const ID_EDIT_RECIPIENT: usize = 101;
 const ID_COMBO_RECENT: usize = 102;
 const ID_CHECK_RETURN: usize = 103;
 const ID_EDIT_RETURN: usize = 104;
-const ID_COMBO_SIZE: usize = 105;
-const ID_COMBO_ORIENT: usize = 106;
-const ID_COMBO_FONT: usize = 107;
-const ID_COMBO_ALIGN: usize = 108;
-const ID_EDIT_COPIES: usize = 109;
-const ID_BTN_PRINT: usize = 110;
-const ID_BTN_CLEAR: usize = 111;
-const ID_BTN_COPY_ZPL: usize = 112;
-const ID_BTN_REFRESH: usize = 113;
-
-// Palette
-const COL_BG: COLORREF = rgb(244, 246, 249);
-const COL_HEADER_BG: COLORREF = rgb(255, 255, 255);
-const COL_MAT_BG: COLORREF = rgb(232, 237, 244);
-const COL_SURFACE: COLORREF = rgb(255, 255, 255);
-const COL_BORDER: COLORREF = rgb(212, 218, 228);
-const COL_TEXT: COLORREF = rgb(17, 24, 39);
-const COL_MUTED: COLORREF = rgb(75, 85, 99);
-const COL_ACCENT: COLORREF = rgb(29, 78, 216);
-const COL_ACCENT_PRESSED: COLORREF = rgb(30, 64, 175);
-const COL_ACCENT_DISABLED: COLORREF = rgb(147, 197, 253);
-const COL_SEC_PRESSED: COLORREF = rgb(229, 231, 235);
-const COL_GREEN: COLORREF = rgb(22, 163, 74);
-const COL_AMBER: COLORREF = rgb(217, 119, 6);
-const COL_RED: COLORREF = rgb(220, 38, 38);
+const ID_COMBO_SAVED_RETURN: usize = 105;
+const ID_BTN_ADDR_BOOK: usize = 106;
+const ID_BTN_OUTLOOK: usize = 107;
+const ID_BTN_SAVE_RETURN: usize = 108;
+const ID_COMBO_SIZE: usize = 109;
+const ID_COMBO_ORIENT: usize = 110;
+const ID_COMBO_FONT_FAMILY: usize = 111;
+const ID_COMBO_FONT_SIZE: usize = 112;
+const ID_CHECK_BOLD: usize = 113;
+const ID_CHECK_ITALIC: usize = 114;
+const ID_COMBO_ALIGN: usize = 115;
+const ID_EDIT_COPIES: usize = 116;
+const ID_BTN_PRINT: usize = 117;
+const ID_BTN_CLEAR: usize = 118;
+const ID_BTN_COPY_ZPL: usize = 119;
+const ID_BTN_REFRESH: usize = 120;
 
 enum BgEvent {
     ProbeDone {
@@ -68,6 +62,8 @@ struct AppState {
     hwnd: HWND,
     dpi: u32,
     settings: AppSettings,
+    outlook_cache: Vec<OutlookContact>,
+    outlook_loaded: bool,
     printer: Option<PrinterStatus>,
     probing: bool,
     printing: bool,
@@ -79,16 +75,24 @@ struct AppState {
 
     // Controls
     lbl_recipient: HWND,
-    combo_recent: HWND,
+    btn_addr_book: HWND,
+    btn_outlook: HWND,
     edit_recipient: HWND,
+    combo_recent: HWND,
     check_return: HWND,
+    combo_saved_return: HWND,
+    btn_save_return: HWND,
     edit_return: HWND,
     lbl_size: HWND,
     combo_size: HWND,
     lbl_orient: HWND,
     combo_orient: HWND,
-    lbl_font: HWND,
-    combo_font: HWND,
+    lbl_font_family: HWND,
+    combo_font_family: HWND,
+    lbl_font_size: HWND,
+    combo_font_size: HWND,
+    check_bold: HWND,
+    check_italic: HWND,
     lbl_align: HWND,
     combo_align: HWND,
     lbl_copies: HWND,
@@ -98,7 +102,7 @@ struct AppState {
     btn_copy_zpl: HWND,
     btn_refresh: HWND,
 
-    // Cached layout rects for custom painting
+    // Cached layout rects
     header_rect: RECT,
     preview_title_rect: RECT,
     preview_rect: RECT,
@@ -115,7 +119,7 @@ struct AppState {
 
 impl AppState {
     fn scale(&self, px: i32) -> i32 {
-        ((px as i64 * self.dpi as i64 + 48) / 96) as i32
+        scale_dpi(px, self.dpi)
     }
 
     fn recreate_fonts(&mut self) {
@@ -129,67 +133,28 @@ impl AppState {
             if !self.font_small.is_null() {
                 DeleteObject(self.font_small);
             }
-            let face = to_wide("Segoe UI");
-            self.font_ui = CreateFontW(
-                -self.scale(15),
-                0,
-                0,
-                0,
-                FW_NORMAL,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH,
-                face.as_ptr(),
-            );
-            self.font_bold = CreateFontW(
-                -self.scale(15),
-                0,
-                0,
-                0,
-                FW_SEMIBOLD,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH,
-                face.as_ptr(),
-            );
-            self.font_small = CreateFontW(
-                -self.scale(13),
-                0,
-                0,
-                0,
-                FW_NORMAL,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH,
-                face.as_ptr(),
-            );
         }
+        self.font_ui = create_segoe_font(self.dpi, 14, FW_NORMAL);
+        self.font_bold = create_segoe_font(self.dpi, 14, FW_SEMIBOLD);
+        self.font_small = create_segoe_font(self.dpi, 13, FW_NORMAL);
     }
 
     fn apply_fonts_to_controls(&self) {
         let regular = [
-            self.combo_recent,
+            self.btn_addr_book,
+            self.btn_outlook,
             self.edit_recipient,
+            self.combo_recent,
             self.check_return,
+            self.combo_saved_return,
+            self.btn_save_return,
             self.edit_return,
             self.combo_size,
             self.combo_orient,
-            self.combo_font,
+            self.combo_font_family,
+            self.combo_font_size,
+            self.check_bold,
+            self.check_italic,
             self.combo_align,
             self.edit_copies,
             self.btn_clear,
@@ -200,7 +165,8 @@ impl AppState {
             self.lbl_recipient,
             self.lbl_size,
             self.lbl_orient,
-            self.lbl_font,
+            self.lbl_font_family,
+            self.lbl_font_size,
             self.lbl_align,
             self.lbl_copies,
             self.btn_print,
@@ -252,6 +218,32 @@ impl AppState {
         }
     }
 
+    fn populate_saved_returns_combo(&self) {
+        unsafe {
+            SendMessageW(self.combo_saved_return, CB_RESETCONTENT, 0, 0);
+            let placeholder = to_wide("Saved returns...");
+            SendMessageW(
+                self.combo_saved_return,
+                CB_ADDSTRING,
+                0,
+                placeholder.as_ptr() as LPARAM,
+            );
+            for e in &self.settings.saved_returns {
+                let w = to_wide(&e.name);
+                SendMessageW(self.combo_saved_return, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+            }
+            SendMessageW(self.combo_saved_return, CB_SETCURSEL, 0, 0);
+            EnableWindow(
+                self.combo_saved_return,
+                if self.settings.saved_returns.is_empty() {
+                    0
+                } else {
+                    1
+                },
+            );
+        }
+    }
+
     fn build_request(&self) -> LabelRequest {
         let recipient = get_window_text(self.edit_recipient);
         let return_address = get_window_text(self.edit_return);
@@ -261,7 +253,14 @@ impl AppState {
         let size_idx = unsafe { SendMessageW(self.combo_size, CB_GETCURSEL, 0, 0).max(0) as usize };
         let orient_idx =
             unsafe { SendMessageW(self.combo_orient, CB_GETCURSEL, 0, 0).max(0) as usize };
-        let font_idx = unsafe { SendMessageW(self.combo_font, CB_GETCURSEL, 0, 0).max(0) as usize };
+        let family_idx =
+            unsafe { SendMessageW(self.combo_font_family, CB_GETCURSEL, 0, 0).max(0) as usize };
+        let font_idx =
+            unsafe { SendMessageW(self.combo_font_size, CB_GETCURSEL, 0, 0).max(0) as usize };
+        let font_bold =
+            unsafe { SendMessageW(self.check_bold, BM_GETCHECK, 0, 0) as usize == BST_CHECKED };
+        let font_italic =
+            unsafe { SendMessageW(self.check_italic, BM_GETCHECK, 0, 0) as usize == BST_CHECKED };
         let align_idx =
             unsafe { SendMessageW(self.combo_align, CB_GETCURSEL, 0, 0).max(0) as usize };
         let copies = get_window_text(self.edit_copies)
@@ -281,6 +280,9 @@ impl AppState {
             return_address,
             size_preset: LabelSizePreset::from_index(size_idx),
             orientation: Orientation::from_index(orient_idx),
+            font_family: FontFamily::from_index(family_idx),
+            font_bold,
+            font_italic,
             font_size: FontSizePreset::from_index(font_idx),
             alignment: Alignment::from_index(align_idx),
             copies,
@@ -298,11 +300,19 @@ impl AppState {
         let size_idx = unsafe { SendMessageW(self.combo_size, CB_GETCURSEL, 0, 0).max(0) as usize };
         let orient_idx =
             unsafe { SendMessageW(self.combo_orient, CB_GETCURSEL, 0, 0).max(0) as usize };
-        let font_idx = unsafe { SendMessageW(self.combo_font, CB_GETCURSEL, 0, 0).max(0) as usize };
+        let family_idx =
+            unsafe { SendMessageW(self.combo_font_family, CB_GETCURSEL, 0, 0).max(0) as usize };
+        let font_idx =
+            unsafe { SendMessageW(self.combo_font_size, CB_GETCURSEL, 0, 0).max(0) as usize };
         let align_idx =
             unsafe { SendMessageW(self.combo_align, CB_GETCURSEL, 0, 0).max(0) as usize };
         self.settings.size_preset = LabelSizePreset::from_index(size_idx);
         self.settings.orientation = Orientation::from_index(orient_idx);
+        self.settings.font_family = FontFamily::from_index(family_idx);
+        self.settings.font_bold =
+            unsafe { SendMessageW(self.check_bold, BM_GETCHECK, 0, 0) as usize == BST_CHECKED };
+        self.settings.font_italic =
+            unsafe { SendMessageW(self.check_italic, BM_GETCHECK, 0, 0) as usize == BST_CHECKED };
         self.settings.font_size = FontSizePreset::from_index(font_idx);
         self.settings.alignment = Alignment::from_index(align_idx);
     }
@@ -310,14 +320,54 @@ impl AppState {
     fn update_button_states(&self) {
         let has_text = !normalize_lines(&get_window_text(self.edit_recipient)).is_empty();
         let can_print = self.printer.is_some() && !self.printing && !self.probing && has_text;
+        let family_idx =
+            unsafe { SendMessageW(self.combo_font_family, CB_GETCURSEL, 0, 0).max(0) as usize };
+        let is_truetype = !FontFamily::from_index(family_idx).is_native_zpl();
         unsafe {
             EnableWindow(self.btn_print, if can_print { 1 } else { 0 });
             EnableWindow(self.btn_refresh, if self.probing || self.printing { 0 } else { 1 });
             EnableWindow(self.btn_copy_zpl, if has_text { 1 } else { 0 });
+            EnableWindow(self.check_bold, if is_truetype { 1 } else { 0 });
+            EnableWindow(self.check_italic, if is_truetype { 1 } else { 0 });
             InvalidateRect(self.btn_print, ptr::null(), 0);
             InvalidateRect(self.btn_refresh, ptr::null(), 0);
             InvalidateRect(self.btn_copy_zpl, ptr::null(), 0);
         }
+    }
+
+    fn open_address_book(&mut self, tab: BookTab) {
+        self.sync_settings_from_controls();
+        let cur_recip = get_window_text(self.edit_recipient).replace("\r\n", "\n");
+        let cur_ret = get_window_text(self.edit_return).replace("\r\n", "\n");
+        let selection = show_address_book(
+            self.hwnd,
+            tab,
+            &mut self.settings,
+            &cur_recip,
+            &cur_ret,
+            &mut self.outlook_cache,
+            &mut self.outlook_loaded,
+        );
+        self.populate_saved_returns_combo();
+        match selection {
+            BookSelection::UseRecipient(addr) => {
+                set_window_text(self.edit_recipient, &addr);
+                self.set_footer("Loaded recipient address from Address Book.", false);
+            }
+            BookSelection::UseReturn(addr) => {
+                set_window_text(self.edit_return, &addr);
+                unsafe {
+                    SendMessageW(self.check_return, BM_SETCHECK, BST_CHECKED, 0);
+                    EnableWindow(self.edit_return, 1);
+                }
+                self.sync_settings_from_controls();
+                save_settings(&self.settings);
+                self.set_footer("Loaded return address from Address Book.", false);
+            }
+            BookSelection::None => {}
+        }
+        self.update_button_states();
+        self.invalidate_preview();
     }
 
     fn start_probe(&mut self) {
@@ -470,7 +520,8 @@ impl AppState {
 
         let pad = self.scale(16);
         let gap = self.scale(10);
-        let header_h = self.scale(52);
+        let small_gap = self.scale(6);
+        let header_h = self.scale(50);
         let refresh_w = self.scale(88);
         let refresh_h = self.scale(30);
 
@@ -480,7 +531,6 @@ impl AppState {
             right: w,
             bottom: header_h,
         };
-
         unsafe {
             MoveWindow(
                 self.btn_refresh,
@@ -492,61 +542,98 @@ impl AppState {
             );
         }
 
-        let left_w = ((w - pad * 3) * 44 / 100).clamp(self.scale(330), self.scale(430));
+        let left_w = ((w - pad * 3) * 46 / 100).clamp(self.scale(370), self.scale(460));
         let left_x = pad;
         let right_x = left_x + left_w + pad;
-        let right_w = (w - right_x - pad).max(self.scale(240));
+        let right_w = (w - right_x - pad).max(self.scale(260));
         let top_y = header_h + pad;
 
-        let lbl_h = self.scale(22);
-        let combo_h = self.scale(28);
-        let combo_drop_h = self.scale(220);
+        let lbl_h = self.scale(20);
+        let combo_h = self.scale(26);
+        let combo_drop_h = self.scale(240);
+        let mini_btn_h = self.scale(26);
         let btn_h = self.scale(38);
-        let small_gap = self.scale(6);
 
         let mut y = top_y;
 
-        // Recipient header row + recent dropdown
-        let rec_lbl_w = self.scale(145);
+        // Recipient header row: label + Address Book + Outlook buttons
+        let outlook_w = self.scale(82);
+        let book_w = self.scale(112);
+        let rec_lbl_w = (left_w - book_w - outlook_w - small_gap * 2).max(self.scale(110));
         unsafe {
-            MoveWindow(self.lbl_recipient, left_x, y + self.scale(3), rec_lbl_w, lbl_h, 1);
+            MoveWindow(self.lbl_recipient, left_x, y + self.scale(4), rec_lbl_w, lbl_h, 1);
             MoveWindow(
-                self.combo_recent,
-                left_x + rec_lbl_w + small_gap,
+                self.btn_addr_book,
+                left_x + left_w - outlook_w - small_gap - book_w,
                 y,
-                left_w - rec_lbl_w - small_gap,
-                combo_drop_h,
+                book_w,
+                mini_btn_h,
+                1,
+            );
+            MoveWindow(
+                self.btn_outlook,
+                left_x + left_w - outlook_w,
+                y,
+                outlook_w,
+                mini_btn_h,
                 1,
             );
         }
-        y += combo_h + small_gap;
+        y += mini_btn_h + small_gap;
 
-        // Bottom controls fixed height calculation so edit boxes flex nicely
-        let check_h = self.scale(24);
-        let ret_edit_h = self.scale(74);
-        let options_h = (lbl_h + combo_h + gap) * 2 + (lbl_h + combo_h) + gap;
-        let bottom_block =
-            gap + check_h + small_gap + ret_edit_h + gap + options_h + gap + btn_h + pad;
-        let recip_h = (h - y - bottom_block).clamp(self.scale(96), self.scale(220));
+        // Reserve fixed height for everything below recipient edit
+        let recent_block = small_gap + combo_h;
+        let return_block = gap + mini_btn_h + small_gap + self.scale(68);
+        let options_block = gap + (lbl_h + combo_h + self.scale(8)) * 2 + (lbl_h + combo_h);
+        let action_block = gap + btn_h + pad;
+        let recip_h = (h - y - recent_block - return_block - options_block - action_block)
+            .clamp(self.scale(86), self.scale(200));
 
         unsafe {
             MoveWindow(self.edit_recipient, left_x, y, left_w, recip_h, 1);
         }
-        y += recip_h + gap;
+        y += recip_h + small_gap;
 
-        // Return address toggle + edit box
         unsafe {
-            MoveWindow(self.check_return, left_x, y, left_w, check_h, 1);
+            MoveWindow(self.combo_recent, left_x, y, left_w, combo_drop_h, 1);
         }
-        y += check_h + small_gap;
+        y += combo_h + gap;
+
+        // Return address header: checkbox + saved returns dropdown + Save button
+        let save_ret_w = self.scale(58);
+        let chk_w = self.scale(164);
+        let saved_ret_w = (left_w - chk_w - save_ret_w - small_gap * 2).max(self.scale(90));
+        unsafe {
+            MoveWindow(self.check_return, left_x, y + self.scale(2), chk_w, self.scale(22), 1);
+            MoveWindow(
+                self.combo_saved_return,
+                left_x + chk_w + small_gap,
+                y,
+                saved_ret_w,
+                combo_drop_h,
+                1,
+            );
+            MoveWindow(
+                self.btn_save_return,
+                left_x + left_w - save_ret_w,
+                y,
+                save_ret_w,
+                mini_btn_h,
+                1,
+            );
+        }
+        y += mini_btn_h + small_gap;
+
+        let ret_edit_h = self.scale(68);
         unsafe {
             MoveWindow(self.edit_return, left_x, y, left_w, ret_edit_h, 1);
         }
         y += ret_edit_h + gap;
 
-        // 2-column options grid
+        // Options grid
         let half_w = (left_w - gap) / 2;
         let col2_x = left_x + half_w + gap;
+        let row_gap = self.scale(8);
 
         // Row 1: Label Size | Orientation
         unsafe {
@@ -555,33 +642,42 @@ impl AppState {
             MoveWindow(self.combo_size, left_x, y + lbl_h, half_w, combo_drop_h, 1);
             MoveWindow(self.combo_orient, col2_x, y + lbl_h, half_w, combo_drop_h, 1);
         }
-        y += lbl_h + combo_h + gap;
+        y += lbl_h + combo_h + row_gap;
 
-        // Row 2: Font Size | Alignment
+        // Row 2: Font Family | Font Size
         unsafe {
-            MoveWindow(self.lbl_font, left_x, y, half_w, lbl_h, 1);
-            MoveWindow(self.lbl_align, col2_x, y, half_w, lbl_h, 1);
-            MoveWindow(self.combo_font, left_x, y + lbl_h, half_w, combo_drop_h, 1);
-            MoveWindow(self.combo_align, col2_x, y + lbl_h, half_w, combo_drop_h, 1);
+            MoveWindow(self.lbl_font_family, left_x, y, half_w, lbl_h, 1);
+            MoveWindow(self.lbl_font_size, col2_x, y, half_w, lbl_h, 1);
+            MoveWindow(self.combo_font_family, left_x, y + lbl_h, half_w, combo_drop_h, 1);
+            MoveWindow(self.combo_font_size, col2_x, y + lbl_h, half_w, combo_drop_h, 1);
         }
-        y += lbl_h + combo_h + gap;
+        y += lbl_h + combo_h + row_gap;
 
-        // Row 3: Copies
-        let copies_w = self.scale(84);
+        // Row 3: Bold + Italic | Alignment | Copies
+        let copies_w = self.scale(66);
+        let align_w = self.scale(120);
+        let style_w = (left_w - align_w - copies_w - gap * 2).max(self.scale(120));
+        let align_x = left_x + style_w + gap;
+        let copies_x = align_x + align_w + gap;
+        let bold_w = style_w / 2;
         unsafe {
-            MoveWindow(self.lbl_copies, left_x, y + self.scale(4), self.scale(66), lbl_h, 1);
+            MoveWindow(self.check_bold, left_x, y + lbl_h + self.scale(2), bold_w, self.scale(22), 1);
             MoveWindow(
-                self.edit_copies,
-                left_x + self.scale(70),
-                y,
-                copies_w,
-                self.scale(26),
+                self.check_italic,
+                left_x + bold_w + self.scale(4),
+                y + lbl_h + self.scale(2),
+                style_w - bold_w - self.scale(4),
+                self.scale(22),
                 1,
             );
+            MoveWindow(self.lbl_align, align_x, y, align_w, lbl_h, 1);
+            MoveWindow(self.combo_align, align_x, y + lbl_h, align_w, combo_drop_h, 1);
+            MoveWindow(self.lbl_copies, copies_x, y, copies_w, lbl_h, 1);
+            MoveWindow(self.edit_copies, copies_x, y + lbl_h, copies_w, self.scale(26), 1);
         }
 
-        // Action row anchored neatly at the bottom of the left column
-        let action_y = (h - pad - btn_h).max(y + combo_h + gap);
+        // Bottom action buttons
+        let action_y = (h - pad - btn_h).max(y + lbl_h + combo_h + gap);
         let clear_w = self.scale(74);
         let copy_w = self.scale(92);
         let print_w = (left_w - clear_w - copy_w - small_gap * 2).max(self.scale(110));
@@ -605,8 +701,8 @@ impl AppState {
             );
         }
 
-        // Right column: Preview title, preview canvas, footer status
-        let footer_h = self.scale(26);
+        // Right column: preview
+        let footer_h = self.scale(24);
         self.preview_title_rect = RECT {
             left: right_x,
             top: top_y,
@@ -647,13 +743,9 @@ impl AppState {
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old_bmp = SelectObject(mem_dc, bmp);
 
-            // Base background
             FillRect(mem_dc, &client, self.brush_bg);
-
-            // Header bar
             self.paint_header(mem_dc);
 
-            // Live preview title + canvas + footer
             let req = self.build_request();
             let layout = build_layout(&req);
             self.paint_preview_title(mem_dc, &layout);
@@ -673,7 +765,6 @@ impl AppState {
         FillRect(hdc, &rc, header_br);
         DeleteObject(header_br);
 
-        // Bottom hairline border
         let pen = CreatePen(PS_SOLID, 1, COL_BORDER);
         let old_pen = SelectObject(hdc, pen);
         MoveToEx(hdc, rc.left, rc.bottom - 1, ptr::null_mut());
@@ -681,7 +772,6 @@ impl AppState {
         SelectObject(hdc, old_pen);
         DeleteObject(pen);
 
-        // Status dot
         let dot_color = match self.header_dot {
             DotState::Ready => COL_GREEN,
             DotState::BusyOrWarn => COL_AMBER,
@@ -699,7 +789,6 @@ impl AppState {
         SelectObject(hdc, old_br);
         DeleteObject(dot_br);
 
-        // Status text
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, COL_TEXT);
         let old_font = SelectObject(hdc, self.font_bold);
@@ -734,7 +823,6 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
-        // Dimensions caption on the right side
         SelectObject(hdc, self.font_small);
         SetTextColor(hdc, COL_MUTED);
         let orient_name = match layout.orientation {
@@ -744,11 +832,10 @@ impl AppState {
         let vis_w_in = layout.visual_w as f32 / layout.dpi as f32;
         let vis_h_in = layout.visual_h as f32 / layout.dpi as f32;
         let dim_str = format!(
-            "{vis_w_in:.2}\" x {vis_h_in:.2}\" {orient_name}  ({} x {} dots)",
-            layout.visual_w, layout.visual_h
+            "{vis_w_in:.2}\" x {vis_h_in:.2}\" {orient_name}  |  {}",
+            layout.font_family.display_name()
         );
         let dim_w = to_wide(&dim_str);
-        // Right-aligned via DT_RIGHT = 2
         DrawTextW(
             hdc,
             dim_w.as_ptr(),
@@ -785,7 +872,7 @@ impl AppState {
         let label_x = area.left + ((area.right - area.left) - draw_w) / 2;
         let label_y = area.top + ((area.bottom - area.top) - draw_h) / 2;
 
-        // Subtle drop shadow
+        // Drop shadow
         let sh_off = self.scale(4);
         let sh_br = CreateSolidBrush(rgb(203, 213, 225));
         let null_pen = GetStockObject(NULL_PEN);
@@ -805,7 +892,7 @@ impl AppState {
         SelectObject(hdc, ob);
         DeleteObject(sh_br);
 
-        // White thermal label stock
+        // Thermal label stock
         let paper_br = CreateSolidBrush(COL_SURFACE);
         let paper_pen = CreatePen(PS_SOLID, 1, rgb(180, 190, 205));
         let ob2 = SelectObject(hdc, paper_br);
@@ -824,7 +911,6 @@ impl AppState {
         DeleteObject(paper_pen);
         DeleteObject(paper_br);
 
-        // Divider rule if return address is present
         if let Some(div) = &layout.divider {
             let x1 = label_x + (div.vx as f32 * scale).round() as i32;
             let x2 = label_x + ((div.vx + div.length) as f32 * scale).round() as i32;
@@ -841,7 +927,6 @@ impl AppState {
             DeleteObject(br);
         }
 
-        // Placeholder text when empty
         if layout.lines.is_empty() {
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, rgb(156, 163, 175));
@@ -852,22 +937,32 @@ impl AppState {
                 right: label_x + draw_w - 12,
                 bottom: label_y + draw_h - 12,
             };
-            let msg = to_wide("Type or paste an address on the left");
+            let msg = to_wide("Type, paste, or pick an address from Address Book / Outlook");
             DrawTextW(
                 hdc,
                 msg.as_ptr(),
                 -1,
                 &mut r,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
             SelectObject(hdc, old_f);
             return;
         }
 
-        // Render lines matching ZPL Font 0 (bold condensed sans-serif, Arial Narrow / Bahnschrift)
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, rgb(15, 23, 42));
-        let face = to_wide("Arial Narrow");
+        let face = to_wide(layout.font_family.win32_face_name());
+        let weight = if layout.font_family.is_native_zpl() || layout.font_bold {
+            FW_BOLD
+        } else {
+            FW_NORMAL
+        };
+        let italic = if !layout.font_family.is_native_zpl() && layout.font_italic {
+            1
+        } else {
+            0
+        };
+
         for line in &layout.lines {
             let px_h = ((line.font_h as f32 * scale).round() as i32).max(8);
             let f = CreateFontW(
@@ -875,8 +970,8 @@ impl AppState {
                 0,
                 0,
                 0,
-                FW_BOLD,
-                0,
+                weight,
+                italic,
                 0,
                 0,
                 DEFAULT_CHARSET,
@@ -893,7 +988,7 @@ impl AppState {
                 left: x,
                 top: y,
                 right: label_x + draw_w - 4,
-                bottom: y + px_h + 6,
+                bottom: y + px_h + 8,
             };
             let wtext = to_wide(&line.text);
             DrawTextW(
@@ -911,12 +1006,7 @@ impl AppState {
     unsafe fn paint_footer(&self, hdc: HDC) {
         let mut rc = self.footer_rect;
         SetBkMode(hdc, TRANSPARENT);
-        let col = if self.footer_is_error {
-            COL_RED
-        } else {
-            COL_MUTED
-        };
-        SetTextColor(hdc, col);
+        SetTextColor(hdc, if self.footer_is_error { COL_RED } else { COL_MUTED });
         let old_f = SelectObject(hdc, self.font_small);
         let text = to_wide(&self.footer_text);
         DrawTextW(
@@ -927,85 +1017,6 @@ impl AppState {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         SelectObject(hdc, old_f);
-    }
-
-    unsafe fn draw_owner_button(&self, dis: &DRAWITEMSTRUCT) {
-        let is_primary = dis.CtlID as usize == ID_BTN_PRINT;
-        let disabled = (dis.itemState & ODS_DISABLED) != 0;
-        let pressed = (dis.itemState & ODS_SELECTED) != 0;
-        let focused = (dis.itemState & ODS_FOCUS) != 0;
-
-        let (bg, border, fg) = if is_primary {
-            if disabled {
-                (COL_ACCENT_DISABLED, COL_ACCENT_DISABLED, rgb(255, 255, 255))
-            } else if pressed {
-                (COL_ACCENT_PRESSED, COL_ACCENT_PRESSED, rgb(255, 255, 255))
-            } else {
-                (COL_ACCENT, COL_ACCENT, rgb(255, 255, 255))
-            }
-        } else if disabled {
-            (rgb(241, 245, 249), COL_BORDER, rgb(148, 163, 184))
-        } else if pressed {
-            (COL_SEC_PRESSED, rgb(148, 163, 184), COL_TEXT)
-        } else {
-            (COL_SURFACE, COL_BORDER, COL_TEXT)
-        };
-
-        // Paint parent background behind rounded corners
-        let parent_br = if dis.CtlID as usize == ID_BTN_REFRESH {
-            CreateSolidBrush(COL_HEADER_BG)
-        } else {
-            CreateSolidBrush(COL_BG)
-        };
-        FillRect(dis.hDC, &dis.rcItem, parent_br);
-        DeleteObject(parent_br);
-
-        let br = CreateSolidBrush(bg);
-        let pen_col = if focused && !disabled {
-            if is_primary {
-                rgb(15, 23, 42)
-            } else {
-                COL_ACCENT
-            }
-        } else {
-            border
-        };
-        let pen = CreatePen(PS_SOLID, if focused && !disabled { 2 } else { 1 }, pen_col);
-        let old_br = SelectObject(dis.hDC, br);
-        let old_pen = SelectObject(dis.hDC, pen);
-        let r = self.scale(7);
-        RoundRect(
-            dis.hDC,
-            dis.rcItem.left,
-            dis.rcItem.top,
-            dis.rcItem.right,
-            dis.rcItem.bottom,
-            r,
-            r,
-        );
-        SelectObject(dis.hDC, old_pen);
-        SelectObject(dis.hDC, old_br);
-        DeleteObject(pen);
-        DeleteObject(br);
-
-        SetBkMode(dis.hDC, TRANSPARENT);
-        SetTextColor(dis.hDC, fg);
-        let font = if is_primary {
-            self.font_bold
-        } else {
-            self.font_ui
-        };
-        let old_f = SelectObject(dis.hDC, font);
-        let text = to_wide(&get_window_text(dis.hwndItem));
-        let mut trc = dis.rcItem;
-        DrawTextW(
-            dis.hDC,
-            text.as_ptr(),
-            -1,
-            &mut trc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        SelectObject(dis.hDC, old_f);
     }
 }
 
@@ -1034,65 +1045,6 @@ impl Drop for AppState {
     }
 }
 
-fn get_window_text(hwnd: HWND) -> String {
-    unsafe {
-        let len = GetWindowTextLengthW(hwnd);
-        if len <= 0 {
-            return String::new();
-        }
-        let mut buf = vec![0u16; (len + 1) as usize];
-        GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        from_wide_slice(&buf)
-    }
-}
-
-fn set_window_text(hwnd: HWND, text: &str) {
-    let win_text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let wide = to_wide(&win_text);
-    unsafe {
-        SetWindowTextW(hwnd, wide.as_ptr());
-    }
-}
-
-fn is_edit_control(hwnd: HWND) -> bool {
-    if hwnd.is_null() {
-        return false;
-    }
-    let mut cls = [0u16; 32];
-    let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
-    if n <= 0 {
-        return false;
-    }
-    from_wide_slice(&cls[..n as usize]).eq_ignore_ascii_case("Edit")
-}
-
-unsafe fn create_child(
-    ex_style: DWORD,
-    class: &str,
-    text: &str,
-    style: DWORD,
-    parent: HWND,
-    id: usize,
-    hinst: HINSTANCE,
-) -> HWND {
-    let c = to_wide(class);
-    let t = to_wide(text);
-    CreateWindowExW(
-        ex_style,
-        c.as_ptr(),
-        t.as_ptr(),
-        style,
-        0,
-        0,
-        10,
-        10,
-        parent,
-        id as HMENU,
-        hinst,
-        ptr::null_mut(),
-    )
-}
-
 unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
     let hwnd = state.hwnd;
     state.lbl_recipient = create_child(
@@ -1104,13 +1056,22 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         0,
         hinst,
     );
-    state.combo_recent = create_child(
+    state.btn_addr_book = create_child(
         0,
-        "COMBOBOX",
-        "",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        "BUTTON",
+        "Address Book",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         hwnd,
-        ID_COMBO_RECENT,
+        ID_BTN_ADDR_BOOK,
+        hinst,
+    );
+    state.btn_outlook = create_child(
+        0,
+        "BUTTON",
+        "Outlook",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        hwnd,
+        ID_BTN_OUTLOOK,
         hinst,
     );
     state.edit_recipient = create_child(
@@ -1129,6 +1090,15 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         ID_EDIT_RECIPIENT,
         hinst,
     );
+    state.combo_recent = create_child(
+        0,
+        "COMBOBOX",
+        "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        hwnd,
+        ID_COMBO_RECENT,
+        hinst,
+    );
     state.check_return = create_child(
         0,
         "BUTTON",
@@ -1136,6 +1106,24 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         hwnd,
         ID_CHECK_RETURN,
+        hinst,
+    );
+    state.combo_saved_return = create_child(
+        0,
+        "COMBOBOX",
+        "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        hwnd,
+        ID_COMBO_SAVED_RETURN,
+        hinst,
+    );
+    state.btn_save_return = create_child(
+        0,
+        "BUTTON",
+        "Save",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        hwnd,
+        ID_BTN_SAVE_RETURN,
         hinst,
     );
     state.edit_return = create_child(
@@ -1191,7 +1179,25 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         ID_COMBO_ORIENT,
         hinst,
     );
-    state.lbl_font = create_child(
+    state.lbl_font_family = create_child(
+        0,
+        "STATIC",
+        "Font",
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+        hwnd,
+        0,
+        hinst,
+    );
+    state.combo_font_family = create_child(
+        0,
+        "COMBOBOX",
+        "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        hwnd,
+        ID_COMBO_FONT_FAMILY,
+        hinst,
+    );
+    state.lbl_font_size = create_child(
         0,
         "STATIC",
         "Font Size",
@@ -1200,13 +1206,31 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         0,
         hinst,
     );
-    state.combo_font = create_child(
+    state.combo_font_size = create_child(
         0,
         "COMBOBOX",
         "",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
         hwnd,
-        ID_COMBO_FONT,
+        ID_COMBO_FONT_SIZE,
+        hinst,
+    );
+    state.check_bold = create_child(
+        0,
+        "BUTTON",
+        "Bold",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        hwnd,
+        ID_CHECK_BOLD,
+        hinst,
+    );
+    state.check_italic = create_child(
+        0,
+        "BUTTON",
+        "Italic",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        hwnd,
+        ID_CHECK_ITALIC,
         hinst,
     );
     state.lbl_align = create_child(
@@ -1292,9 +1316,13 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         let w = to_wide(name);
         SendMessageW(state.combo_orient, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
+    for f in FontFamily::ALL {
+        let w = to_wide(f.display_name());
+        SendMessageW(state.combo_font_family, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+    }
     for f in FontSizePreset::ALL {
         let w = to_wide(f.display_name());
-        SendMessageW(state.combo_font, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+        SendMessageW(state.combo_font_size, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
     }
     for name in ["Left Block", "Centered"] {
         let w = to_wide(name);
@@ -1315,9 +1343,35 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         0,
     );
     SendMessageW(
-        state.combo_font,
+        state.combo_font_family,
+        CB_SETCURSEL,
+        state.settings.font_family.to_index(),
+        0,
+    );
+    SendMessageW(
+        state.combo_font_size,
         CB_SETCURSEL,
         state.settings.font_size.to_index(),
+        0,
+    );
+    SendMessageW(
+        state.check_bold,
+        BM_SETCHECK,
+        if state.settings.font_bold {
+            BST_CHECKED
+        } else {
+            BST_UNCHECKED
+        },
+        0,
+    );
+    SendMessageW(
+        state.check_italic,
+        BM_SETCHECK,
+        if state.settings.font_italic {
+            BST_CHECKED
+        } else {
+            BST_UNCHECKED
+        },
         0,
     );
     SendMessageW(
@@ -1342,7 +1396,6 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
         if state.settings.include_return { 1 } else { 0 },
     );
 
-    // Comfortable left/right padding inside edit boxes
     let margin_val = ((8u32) << 16) | 8u32;
     SendMessageW(
         state.edit_recipient,
@@ -1364,17 +1417,14 @@ unsafe fn init_controls(state: &mut AppState, hinst: HINSTANCE) {
     );
 
     state.populate_recent_combo();
+    state.populate_saved_returns_combo();
     state.recreate_fonts();
     state.apply_fonts_to_controls();
 }
 
 unsafe fn get_state<'a>(hwnd: HWND) -> Option<&'a mut AppState> {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if ptr.is_null() {
-        None
-    } else {
-        Some(&mut *ptr)
-    }
+    if ptr.is_null() { None } else { Some(&mut *ptr) }
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -1397,6 +1447,8 @@ unsafe extern "system" fn wnd_proc(
                 hwnd,
                 dpi,
                 settings: load_settings(),
+                outlook_cache: Vec::new(),
+                outlook_loaded: false,
                 printer: None,
                 probing: false,
                 printing: false,
@@ -1407,16 +1459,24 @@ unsafe extern "system" fn wnd_proc(
                 footer_is_error: false,
                 events: Arc::new(Mutex::new(VecDeque::new())),
                 lbl_recipient: ptr::null_mut(),
-                combo_recent: ptr::null_mut(),
+                btn_addr_book: ptr::null_mut(),
+                btn_outlook: ptr::null_mut(),
                 edit_recipient: ptr::null_mut(),
+                combo_recent: ptr::null_mut(),
                 check_return: ptr::null_mut(),
+                combo_saved_return: ptr::null_mut(),
+                btn_save_return: ptr::null_mut(),
                 edit_return: ptr::null_mut(),
                 lbl_size: ptr::null_mut(),
                 combo_size: ptr::null_mut(),
                 lbl_orient: ptr::null_mut(),
                 combo_orient: ptr::null_mut(),
-                lbl_font: ptr::null_mut(),
-                combo_font: ptr::null_mut(),
+                lbl_font_family: ptr::null_mut(),
+                combo_font_family: ptr::null_mut(),
+                lbl_font_size: ptr::null_mut(),
+                combo_font_size: ptr::null_mut(),
+                check_bold: ptr::null_mut(),
+                check_italic: ptr::null_mut(),
                 lbl_align: ptr::null_mut(),
                 combo_align: ptr::null_mut(),
                 lbl_copies: ptr::null_mut(),
@@ -1441,9 +1501,17 @@ unsafe extern "system" fn wnd_proc(
 
             let st = &mut *raw;
             if dpi > 96 {
-                let w = st.scale(960);
-                let h = st.scale(640);
-                SetWindowPos(hwnd, ptr::null_mut(), 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | 0x0002);
+                let w = st.scale(1000);
+                let h = st.scale(680);
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | 0x0002,
+                );
             }
             init_controls(st, hinst);
             st.layout_controls();
@@ -1455,8 +1523,8 @@ unsafe extern "system" fn wnd_proc(
         WM_GETMINMAXINFO => {
             if let Some(st) = get_state(hwnd) {
                 let mmi = &mut *(lparam as *mut MINMAXINFO);
-                mmi.ptMinTrackSize.x = st.scale(780);
-                mmi.ptMinTrackSize.y = st.scale(540);
+                mmi.ptMinTrackSize.x = st.scale(840);
+                mmi.ptMinTrackSize.y = st.scale(600);
                 return 0;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1517,7 +1585,12 @@ unsafe extern "system" fn wnd_proc(
         WM_DRAWITEM => {
             if let Some(st) = get_state(hwnd) {
                 let dis = &*(lparam as *const DRAWITEMSTRUCT);
-                st.draw_owner_button(dis);
+                let variant = match dis.CtlID as usize {
+                    ID_BTN_PRINT => ButtonVariant::Primary,
+                    ID_BTN_REFRESH => ButtonVariant::HeaderSecondary,
+                    _ => ButtonVariant::Secondary,
+                };
+                draw_styled_button(dis, variant, st.dpi, st.font_ui, st.font_bold);
                 return 1;
             }
             0
@@ -1543,12 +1616,19 @@ unsafe extern "system" fn wnd_proc(
                         save_settings(&st.settings);
                         st.invalidate_preview();
                     }
+                    (ID_CHECK_BOLD, BN_CLICKED) | (ID_CHECK_ITALIC, BN_CLICKED) => {
+                        st.sync_settings_from_controls();
+                        save_settings(&st.settings);
+                        st.invalidate_preview();
+                    }
                     (ID_COMBO_SIZE, CBN_SELCHANGE)
                     | (ID_COMBO_ORIENT, CBN_SELCHANGE)
-                    | (ID_COMBO_FONT, CBN_SELCHANGE)
+                    | (ID_COMBO_FONT_FAMILY, CBN_SELCHANGE)
+                    | (ID_COMBO_FONT_SIZE, CBN_SELCHANGE)
                     | (ID_COMBO_ALIGN, CBN_SELCHANGE) => {
                         st.sync_settings_from_controls();
                         save_settings(&st.settings);
+                        st.update_button_states();
                         st.invalidate_preview();
                     }
                     (ID_COMBO_RECENT, CBN_SELCHANGE) => {
@@ -1562,6 +1642,48 @@ unsafe extern "system" fn wnd_proc(
                                 st.invalidate_preview();
                             }
                             SendMessageW(st.combo_recent, CB_SETCURSEL, 0, 0);
+                        }
+                    }
+                    (ID_COMBO_SAVED_RETURN, CBN_SELCHANGE) => {
+                        let idx = SendMessageW(st.combo_saved_return, CB_GETCURSEL, 0, 0);
+                        if idx > 0 {
+                            if let Some(entry) =
+                                st.settings.saved_returns.get((idx - 1) as usize).cloned()
+                            {
+                                set_window_text(st.edit_return, &entry.address);
+                                SendMessageW(st.check_return, BM_SETCHECK, BST_CHECKED, 0);
+                                EnableWindow(st.edit_return, 1);
+                                st.sync_settings_from_controls();
+                                save_settings(&st.settings);
+                                st.invalidate_preview();
+                                st.set_footer(
+                                    &format!("Selected return address: {}", entry.name),
+                                    false,
+                                );
+                            }
+                            SendMessageW(st.combo_saved_return, CB_SETCURSEL, 0, 0);
+                        }
+                    }
+                    (ID_BTN_ADDR_BOOK, BN_CLICKED) => {
+                        st.open_address_book(BookTab::Recipients);
+                    }
+                    (ID_BTN_OUTLOOK, BN_CLICKED) => {
+                        st.open_address_book(BookTab::Outlook);
+                    }
+                    (ID_BTN_SAVE_RETURN, BN_CLICKED) => {
+                        let cur = get_window_text(st.edit_return).replace("\r\n", "\n");
+                        if cur.trim().is_empty() {
+                            st.open_address_book(BookTab::Returns);
+                        } else {
+                            let name = cur.lines().next().unwrap_or("Return Address").trim().to_string();
+                            if st.settings.upsert_return(&name, &cur) {
+                                save_settings(&st.settings);
+                                st.populate_saved_returns_combo();
+                                st.set_footer(
+                                    &format!("Saved return address \"{name}\"."),
+                                    false,
+                                );
+                            }
                         }
                     }
                     (ID_BTN_PRINT, BN_CLICKED) => {
@@ -1708,8 +1830,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            960,
-            640,
+            1000,
+            680,
             ptr::null_mut(),
             ptr::null_mut(),
             hinst,
@@ -1719,7 +1841,6 @@ pub fn run() {
             return;
         }
 
-        // Enable rounded window corners on Windows 11
         let pref: DWORD = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(
             hwnd,
