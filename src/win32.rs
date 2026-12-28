@@ -127,6 +127,72 @@ pub const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: DWORD = 2;
 pub const WINHTTP_QUERY_STATUS_CODE: DWORD = 19;
 pub const WINHTTP_QUERY_FLAG_NUMBER: DWORD = 0x2000_0000;
 pub const INTERNET_DEFAULT_HTTPS_PORT: WORD = 443;
+pub const AF_BTH: i32 = 32;
+pub const SOCK_STREAM: i32 = 1;
+pub const BTHPROTO_RFCOMM: i32 = 3;
+pub const SOL_SOCKET: i32 = 0xFFFF;
+pub const SO_SNDTIMEO: i32 = 0x1005;
+pub const SO_RCVTIMEO: i32 = 0x1006;
+pub const INVALID_SOCKET: usize = !0usize;
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct SOCKADDR_BTH {
+    pub addressFamily: WORD,
+    pub btAddr: u64,
+    pub serviceClassId: GUID,
+    pub port: DWORD,
+}
+
+#[repr(C)]
+pub struct WSADATA {
+    pub wVersion: WORD,
+    pub wHighVersion: WORD,
+    pub iMaxSockets: WORD,
+    pub iMaxUdpDg: WORD,
+    pub lpVendorInfo: *mut i8,
+    pub szDescription: [u8; 257],
+    pub szSystemStatus: [u8; 129],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SYSTEMTIME {
+    pub wYear: WORD,
+    pub wMonth: WORD,
+    pub wDayOfWeek: WORD,
+    pub wDay: WORD,
+    pub wHour: WORD,
+    pub wMinute: WORD,
+    pub wSecond: WORD,
+    pub wMilliseconds: WORD,
+}
+
+#[repr(C)]
+pub struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
+    pub dwSize: DWORD,
+    pub fReturnAuthenticated: BOOL,
+    pub fReturnRemembered: BOOL,
+    pub fReturnUnknown: BOOL,
+    pub fReturnConnected: BOOL,
+    pub fIssueInquiry: BOOL,
+    pub cTimeoutMultiplier: BYTE,
+    pub hRadio: HANDLE,
+}
+
+#[repr(C)]
+pub struct BLUETOOTH_DEVICE_INFO {
+    pub dwSize: DWORD,
+    pub Address: u64,
+    pub ulClassofDevice: DWORD,
+    pub fConnected: BOOL,
+    pub fRemembered: BOOL,
+    pub fAuthenticated: BOOL,
+    pub stLastSeen: SYSTEMTIME,
+    pub stLastUsed: SYSTEMTIME,
+    pub szName: [u16; 248],
+}
+
 pub const STARTF_USESHOWWINDOW: DWORD = 0x0000_0001;
 
 #[repr(C)]
@@ -1029,6 +1095,25 @@ extern "system" {
         dwNumberOfBytesToRead: DWORD,
         lpdwNumberOfBytesRead: *mut DWORD,
     ) -> BOOL;
+
+    pub fn WSAStartup(wVersionRequired: WORD, lpWSAData: *mut WSADATA) -> i32;
+    pub fn socket(af: i32, sock_type: i32, protocol: i32) -> usize;
+    pub fn connect(s: usize, name: *const c_void, namelen: i32) -> i32;
+    pub fn send(s: usize, buf: *const i8, len: i32, flags: i32) -> i32;
+    pub fn recv(s: usize, buf: *mut i8, len: i32, flags: i32) -> i32;
+    pub fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i8, optlen: i32) -> i32;
+    pub fn closesocket(s: usize) -> i32;
+    pub fn WSAGetLastError() -> i32;
+
+    pub fn BluetoothFindFirstDevice(
+        pbtsp: *const BLUETOOTH_DEVICE_SEARCH_PARAMS,
+        pbtdi: *mut BLUETOOTH_DEVICE_INFO,
+    ) -> HANDLE;
+    pub fn BluetoothFindNextDevice(
+        hFind: HANDLE,
+        pbtdi: *mut BLUETOOTH_DEVICE_INFO,
+    ) -> BOOL;
+    pub fn BluetoothFindDeviceClose(hFind: HANDLE) -> BOOL;
 
     pub fn OpenClipboard(hWndNewOwner: HWND) -> BOOL;
     pub fn CloseClipboard() -> BOOL;

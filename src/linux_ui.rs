@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::linux_gtk::*;
-use crate::orgbro::print_orgbro_label;
+use crate::orgbro::{print_orgbro_bluetooth, print_orgbro_label};
 use crate::settings::{load_settings, save_settings, AppSettings};
 use crate::updater::{
     check_for_update, download_installer, launch_silent_installer_and_relaunch, ReleaseInfo,
@@ -352,7 +352,7 @@ impl LinuxApp {
 
         let events = Arc::clone(&self.events);
         thread::spawn(move || {
-            let printers = discover_all_printers();
+            let printers = discover_all_printers(None);
             if let Ok(mut q) = events.lock() {
                 q.push_back(BgEvent::ProbeDone { printers });
             }
@@ -399,6 +399,7 @@ impl LinuxApp {
                     send_zpl(&path, &zpl)
                 }
                 PrinterKind::OrgbroX3 => print_orgbro_label(&path, &layout, copies),
+                PrinterKind::OrgbroX3Bluetooth => print_orgbro_bluetooth(&path, &layout, copies),
             };
             let ev = match res {
                 Ok(_) => {

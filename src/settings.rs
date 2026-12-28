@@ -66,6 +66,7 @@ pub struct AppSettings {
     pub alignment: Alignment,
     pub auto_update: bool,
     pub dark_mode: bool,
+    pub last_bt_orgbro: String,
     pub recent_addresses: Vec<String>,
     pub saved_recipients: Vec<AddressEntry>,
     pub saved_returns: Vec<AddressEntry>,
@@ -85,6 +86,7 @@ impl Default for AppSettings {
             alignment: Alignment::LeftBlock,
             auto_update: true,
             dark_mode: true,
+            last_bt_orgbro: String::new(),
             recent_addresses: Vec::new(),
             saved_recipients: Vec::new(),
             saved_returns: Vec::new(),
@@ -148,6 +150,9 @@ impl AppSettings {
             "dark_mode={}\n",
             if self.dark_mode { 1 } else { 0 }
         ));
+        if !self.last_bt_orgbro.is_empty() {
+            out.push_str(&format!("last_bt_orgbro={}\n", escape_ini(&self.last_bt_orgbro)));
+        }
         let ret_bounded: String = normalize_newlines(&self.return_address)
             .chars()
             .take(MAX_ADDRESS_CHARS)
@@ -210,6 +215,9 @@ impl AppSettings {
                 }
                 "auto_update" => s.auto_update = v.trim() != "0",
                 "dark_mode" => s.dark_mode = v.trim() != "0",
+                "last_bt_orgbro" => {
+                    s.last_bt_orgbro = unescape_ini(v).trim().chars().take(32).collect();
+                }
                 "return_address" => {
                     s.return_address = unescape_ini(v).chars().take(MAX_ADDRESS_CHARS).collect();
                 }
@@ -427,6 +435,7 @@ mod tests {
             alignment: Alignment::Center,
             auto_update: false,
             dark_mode: false,
+            last_bt_orgbro: String::new(),
             recent_addresses: Vec::new(),
             saved_recipients: Vec::new(),
             saved_returns: Vec::new(),

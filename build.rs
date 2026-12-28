@@ -29,6 +29,8 @@ fn build_windows() {
         "ole32",
         "oleaut32",
         "winhttp",
+        "ws2_32",
+        "bthprops",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

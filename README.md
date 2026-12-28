@@ -5,7 +5,7 @@ A lightweight, native Windows app written in Rust for printing address labels di
 ## Supported Printers
 
 - **Zebra ZPL printers** (such as the Zebra LP 2844-Z): connects directly via Windows `USBPRINT`, reads calibrated label size and live ready status, and prints native ZPL II or compressed 203-dpi `^GFA` graphics.
-- **ORGBRO X3** (USB Serial / Yichip YK protocol): connects directly via USB CDC serial (`VID_0483&PID_5720`), reads device identity, and prints crisp 300-dpi monochrome raster labels (864 dots wide).
+- **ORGBRO X3** (USB Serial and Wireless Bluetooth): connects over USB CDC serial (`VID_0483&PID_5720`) or directly over Classic Bluetooth RFCOMM (Windows, no manual pairing or virtual COM port required), reads device identity, and prints crisp 300-dpi monochrome raster labels (864 dots wide).
 - Switch between connected printers anytime from the top header dropdown.
 
 ## Features

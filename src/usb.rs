@@ -26,9 +26,11 @@ const GUID_DEVINTERFACE_USBPRINT: GUID = GUID {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum PrinterKind {
     ZebraZpl,
     OrgbroX3,
+    OrgbroX3Bluetooth,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +88,14 @@ impl PrinterStatus {
                 self.dpi
             ),
             PrinterKind::OrgbroX3 => format!(
-                "{}  |  {}  (max {:.1}\" wide, {} dpi)",
+                "{} [USB]  |  {}  (max {:.1}\" wide, {} dpi)",
+                self.model,
+                self.state_summary(),
+                self.media_width_in(),
+                self.dpi
+            ),
+            PrinterKind::OrgbroX3Bluetooth => format!(
+                "{} [Bluetooth]  |  {}  (max {:.1}\" wide, {} dpi)",
                 self.model,
                 self.state_summary(),
                 self.media_width_in(),
@@ -537,8 +546,8 @@ pub fn query_printer(path: &str) -> Result<PrinterStatus, String> {
     Ok(parse_printer_responses(path, &hi, &hs, &hh))
 }
 
-/// Discovers and queries all attached Zebra USBPRINT and ORGBRO USB Serial printers.
-pub fn discover_all_printers() -> Vec<PrinterStatus> {
+/// Discovers and queries all attached Zebra USBPRINT, ORGBRO USB Serial, and ORGBRO Bluetooth printers.
+pub fn discover_all_printers(cached_bt_orgbro: Option<&str>) -> Vec<PrinterStatus> {
     let mut found = Vec::new();
     for dev in discover_printers() {
         if let Ok(status) = query_printer(&dev.path) {
@@ -547,6 +556,11 @@ pub fn discover_all_printers() -> Vec<PrinterStatus> {
     }
     for dev in crate::orgbro::discover_orgbro_printers() {
         if let Ok(status) = crate::orgbro::query_orgbro_printer(&dev.path) {
+            found.push(status);
+        }
+    }
+    for addr in crate::orgbro::discover_orgbro_bluetooth(cached_bt_orgbro) {
+        if let Ok(status) = crate::orgbro::query_orgbro_bluetooth(addr) {
             found.push(status);
         }
     }

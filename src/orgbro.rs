@@ -558,6 +558,283 @@ pub fn print_orgbro_label(path: &str, layout: &LabelLayout, copies: u32) -> Resu
     Ok(total_sent)
 }
 
+#[allow(dead_code)]
+pub fn bt_addr_to_path(addr: u64) -> String {
+    format!("bt://{addr:012X}")
+}
+
+#[allow(dead_code)]
+pub fn parse_bt_addr(s: &str) -> Option<u64> {
+    let trimmed = s.trim();
+    let hex_part = trimmed
+        .strip_prefix("bt://")
+        .or_else(|| trimmed.strip_prefix("BT://"))
+        .unwrap_or(trimmed);
+    let clean: String = hex_part
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    if clean.len() != 12 {
+        return None;
+    }
+    u64::from_str_radix(&clean, 16).ok()
+}
+
+#[allow(dead_code)]
+pub fn format_bt_mac(addr: u64) -> String {
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        (addr >> 40) & 0xFF,
+        (addr >> 32) & 0xFF,
+        (addr >> 24) & 0xFF,
+        (addr >> 16) & 0xFF,
+        (addr >> 8) & 0xFF,
+        addr & 0xFF
+    )
+}
+
+#[cfg(windows)]
+fn is_likely_orgbro_bt(name: &str, cod: u32) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    if upper == "X3"
+        || upper.starts_with("X3-")
+        || upper.starts_with("ORGBRO")
+        || upper == "X1"
+        || upper.starts_with("X1-")
+    {
+        return true;
+    }
+    // Major device class 0x06 (Imaging) + Printer minor bit (0x80)
+    let major = (cod >> 8) & 0x1F;
+    major == 0x06 && (cod & 0x80) != 0
+}
+
+#[cfg(windows)]
+pub fn discover_orgbro_bluetooth(cached_mac: Option<&str>) -> Vec<u64> {
+    let mut addrs = Vec::new();
+    if let Some(m) = cached_mac.and_then(parse_bt_addr) {
+        addrs.push(m);
+    }
+
+    unsafe {
+        let sp = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+            dwSize: mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as DWORD,
+            fReturnAuthenticated: 1,
+            fReturnRemembered: 1,
+            fReturnUnknown: 1,
+            fReturnConnected: 1,
+            fIssueInquiry: 1,
+            cTimeoutMultiplier: 2,
+            hRadio: ptr::null_mut(),
+        };
+        let mut di: BLUETOOTH_DEVICE_INFO = mem::zeroed();
+        di.dwSize = mem::size_of::<BLUETOOTH_DEVICE_INFO>() as DWORD;
+        let h = BluetoothFindFirstDevice(&sp, &mut di);
+        if !h.is_null() {
+            loop {
+                let name = from_wide_slice(&di.szName);
+                if is_likely_orgbro_bt(&name, di.ulClassofDevice) && !addrs.contains(&di.Address) {
+                    addrs.push(di.Address);
+                }
+                if BluetoothFindNextDevice(h, &mut di) == 0 {
+                    break;
+                }
+            }
+            BluetoothFindDeviceClose(h);
+        }
+    }
+    addrs
+}
+
+#[cfg(windows)]
+struct BtSocket(usize);
+
+#[cfg(windows)]
+impl Drop for BtSocket {
+    fn drop(&mut self) {
+        if self.0 != INVALID_SOCKET {
+            unsafe {
+                closesocket(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_bt_rfcomm(addr: u64, rcv_timeout_ms: i32) -> Result<BtSocket, String> {
+    use std::sync::OnceLock;
+    static WSA_INIT: OnceLock<i32> = OnceLock::new();
+    let wsa_rc = *WSA_INIT.get_or_init(|| unsafe {
+        let mut data: WSADATA = mem::zeroed();
+        WSAStartup(0x0202, &mut data)
+    });
+    if wsa_rc != 0 {
+        return Err(format!("WinSock init failed ({wsa_rc})"));
+    }
+
+    let sock = unsafe { socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM) };
+    if sock == INVALID_SOCKET {
+        let err = unsafe { WSAGetLastError() };
+        return Err(format!("Bluetooth socket failed (WSA {err})"));
+    }
+    let guard = BtSocket(sock);
+
+    unsafe {
+        let snd_ms: i32 = 3000;
+        setsockopt(
+            guard.0,
+            SOL_SOCKET,
+            SO_RCVTIMEO,
+            &rcv_timeout_ms as *const i32 as *const i8,
+            4,
+        );
+        setsockopt(
+            guard.0,
+            SOL_SOCKET,
+            SO_SNDTIMEO,
+            &snd_ms as *const i32 as *const i8,
+            4,
+        );
+    }
+
+    let sa = SOCKADDR_BTH {
+        addressFamily: AF_BTH as WORD,
+        btAddr: addr,
+        serviceClassId: IID_NULL,
+        port: 1, // Verified ORGBRO X3 RFCOMM SPP channel 1
+    };
+    let rc = unsafe {
+        connect(
+            guard.0,
+            &sa as *const SOCKADDR_BTH as *const c_void,
+            mem::size_of::<SOCKADDR_BTH>() as i32,
+        )
+    };
+    if rc != 0 {
+        let err = unsafe { WSAGetLastError() };
+        return Err(format!(
+            "Could not connect to ORGBRO Bluetooth {} (WSA {err})",
+            format_bt_mac(addr)
+        ));
+    }
+    Ok(guard)
+}
+
+#[cfg(windows)]
+fn bt_send_all(sock: &BtSocket, data: &[u8]) -> Result<(), String> {
+    let mut off = 0;
+    while off < data.len() {
+        let n = unsafe {
+            send(
+                sock.0,
+                data[off..].as_ptr() as *const i8,
+                (data.len() - off) as i32,
+                0,
+            )
+        };
+        if n <= 0 {
+            let err = unsafe { WSAGetLastError() };
+            return Err(format!("Bluetooth send failed (WSA {err})"));
+        }
+        off += n as usize;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn bt_recv_some(sock: &BtSocket) -> Vec<u8> {
+    let mut buf = [0u8; 1024];
+    let n = unsafe { recv(sock.0, buf.as_mut_ptr() as *mut i8, buf.len() as i32, 0) };
+    if n > 0 {
+        buf[..n as usize].to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+pub fn query_orgbro_bluetooth(addr: u64) -> Result<PrinterStatus, String> {
+    let sock = open_bt_rfcomm(addr, 1500)?;
+    let probe = yk_frame(0x12, 1, &[]);
+    bt_send_all(&sock, &probe)?;
+    let reply = bt_recv_some(&sock);
+
+    let serial_id = parse_orgbro_identity(&reply);
+    if serial_id.is_none() && !reply.windows(2).any(|w| w == [0x64, 0xFF]) {
+        return Err("Bluetooth device did not answer ORGBRO identity query".to_string());
+    }
+
+    let model = match serial_id {
+        Some(ref id) if id.starts_with("X3") => format!("ORGBRO X3 ({id})"),
+        Some(id) => format!("ORGBRO ({id})"),
+        None => "ORGBRO X3".to_string(),
+    };
+
+    Ok(PrinterStatus {
+        kind: PrinterKind::OrgbroX3Bluetooth,
+        path: bt_addr_to_path(addr),
+        model,
+        firmware: String::new(),
+        dpmm: 12,
+        dpi: ORGBRO_X3_DPI,
+        print_width_dots: ORGBRO_X3_HEAD_DOTS as u32,
+        label_length_dots: 640,
+        darkness: "0x0C".to_string(),
+        paper_out: false,
+        paused: false,
+        head_open: false,
+        ribbon_out: false,
+    })
+}
+
+#[cfg(windows)]
+pub fn print_orgbro_bluetooth(
+    path: &str,
+    layout: &LabelLayout,
+    copies: u32,
+) -> Result<usize, String> {
+    let addr = parse_bt_addr(path).ok_or_else(|| "Invalid Bluetooth printer address".to_string())?;
+    let copies = copies.clamp(1, 99);
+    let raster = build_orgbro_raster(layout);
+    let stream = build_orgbro_print_stream(&raster, ORGBRO_POST_FEED_STEPS);
+
+    let sock = open_bt_rfcomm(addr, 120)?;
+    let mut total_sent = 0usize;
+    for copy_idx in 0..copies {
+        if copy_idx > 0 {
+            thread::sleep(Duration::from_millis(800));
+        }
+        for chunk in stream.chunks(ORGBRO_WRITE_CHUNK) {
+            bt_send_all(&sock, chunk)?;
+            total_sent += chunk.len();
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Give the printer time to finish feeding and drain status replies before closing
+        thread::sleep(Duration::from_millis(900));
+        let _ = bt_recv_some(&sock);
+    }
+    Ok(total_sent)
+}
+
+#[cfg(target_os = "linux")]
+pub fn discover_orgbro_bluetooth(_cached_mac: Option<&str>) -> Vec<u64> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+pub fn query_orgbro_bluetooth(_addr: u64) -> Result<PrinterStatus, String> {
+    Err("Bluetooth discovery is currently supported on Windows".to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn print_orgbro_bluetooth(
+    _path: &str,
+    _layout: &LabelLayout,
+    _copies: u32,
+) -> Result<usize, String> {
+    Err("Bluetooth printing is currently supported on Windows".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,6 +869,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_bt_mac_formats() {
+        assert_eq!(parse_bt_addr("bt://050600006256"), Some(0x0506_0000_6256));
+        assert_eq!(parse_bt_addr("05:06:00:00:62:56"), Some(0x0506_0000_6256));
+        assert_eq!(bt_addr_to_path(0x0506_0000_6256), "bt://050600006256");
+        assert_eq!(format_bt_mac(0x0506_0000_6256), "05:06:00:00:62:56");
+    }
+
+    #[test]
     #[ignore]
     fn live_usb_probe_real_orgbro() {
         let devs = discover_orgbro_printers();
@@ -600,5 +885,16 @@ mod tests {
         assert!(status.model.contains("X3"), "unexpected model: {:?}", status);
         assert_eq!(status.dpi, 300);
         assert_eq!(status.print_width_dots, 864);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_bluetooth_probe_real_orgbro() {
+        let addrs = discover_orgbro_bluetooth(None);
+        assert!(!addrs.is_empty(), "expected nearby ORGBRO X3 Bluetooth printer");
+        let status = query_orgbro_bluetooth(addrs[0]).expect("query_orgbro_bluetooth failed");
+        assert!(status.model.contains("X3"), "unexpected model: {:?}", status);
+        assert_eq!(status.kind, PrinterKind::OrgbroX3Bluetooth);
+        assert_eq!(status.dpi, 300);
     }
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::address_book::{show_address_book, BookSelection, BookTab};
-use crate::orgbro::print_orgbro_label;
+use crate::orgbro::{print_orgbro_bluetooth, print_orgbro_label};
 use crate::outlook::OutlookContact;
 use crate::settings::{load_settings, save_settings, AppSettings};
 use crate::theme::*;
@@ -170,14 +170,14 @@ impl AppState {
         unsafe {
             SendMessageW(self.combo_printer, CB_RESETCONTENT, 0, 0);
             if self.probing {
-                let w = to_wide("Scanning for Zebra and ORGBRO USB printers...");
+                let w = to_wide("Scanning USB and Bluetooth for Zebra / ORGBRO printers...");
                 SendMessageW(self.combo_printer, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
                 SendMessageW(self.combo_printer, CB_SETCURSEL, 0, 0);
                 EnableWindow(self.combo_printer, 0);
                 return;
             }
             if self.printers.is_empty() {
-                let w = to_wide("No Zebra or ORGBRO USB printer found");
+                let w = to_wide("No Zebra or ORGBRO printer found (USB or Bluetooth)");
                 SendMessageW(self.combo_printer, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
                 SendMessageW(self.combo_printer, CB_SETCURSEL, 0, 0);
                 EnableWindow(self.combo_printer, 0);
@@ -585,8 +585,13 @@ impl AppState {
 
         let hwnd_raw = self.hwnd as usize;
         let events = Arc::clone(&self.events);
+        let cached_bt = if self.settings.last_bt_orgbro.is_empty() {
+            None
+        } else {
+            Some(self.settings.last_bt_orgbro.clone())
+        };
         thread::spawn(move || {
-            let printers = discover_all_printers();
+            let printers = discover_all_printers(cached_bt.as_deref());
             if let Ok(mut q) = events.lock() {
                 q.push_back(BgEvent::ProbeDone { printers });
             }
@@ -636,6 +641,7 @@ impl AppState {
                     send_zpl(&path, &zpl)
                 }
                 PrinterKind::OrgbroX3 => print_orgbro_label(&path, &layout, copies),
+                PrinterKind::OrgbroX3Bluetooth => print_orgbro_bluetooth(&path, &layout, copies),
             };
             let ev = match res {
                 Ok(_) => {
@@ -2074,6 +2080,15 @@ unsafe extern "system" fn wnd_proc(
                         BgEvent::ProbeDone { printers } => {
                             let prev_path = st.active_printer().map(|p| p.path.clone());
                             st.probing = false;
+                            if let Some(bt) = printers
+                                .iter()
+                                .find(|p| p.kind == PrinterKind::OrgbroX3Bluetooth)
+                            {
+                                if st.settings.last_bt_orgbro != bt.path {
+                                    st.settings.last_bt_orgbro = bt.path.clone();
+                                    save_settings(&st.settings);
+                                }
+                            }
                             st.printers = printers;
                             st.selected_printer_idx = prev_path
                                 .and_then(|pp| st.printers.iter().position(|p| p.path == pp))
