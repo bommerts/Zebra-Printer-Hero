@@ -1,7 +1,11 @@
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::mem;
+#[cfg(windows)]
 use std::ptr;
 
+#[cfg(windows)]
 use crate::win32::{
     from_wide_slice, to_wide, CancelIo, CreateEventW, CreateFileW, GetLastError,
     GetOverlappedResult, OwnedHandle, ReadFile, ResetEvent, SetupDiDestroyDeviceInfoList,
@@ -13,6 +17,7 @@ use crate::win32::{
 };
 
 /// GUID_DEVINTERFACE_USBPRINT: {28d78fad-5a12-11d1-ae5b-0000f803a8c2}
+#[cfg(windows)]
 const GUID_DEVINTERFACE_USBPRINT: GUID = GUID {
     data1: 0x28d7_8fad,
     data2: 0x5a12,
@@ -100,6 +105,7 @@ impl PrinterStatus {
     }
 }
 
+#[cfg(windows)]
 pub fn discover_printers() -> Vec<PrinterDevice> {
     let mut devices = Vec::new();
     unsafe {
@@ -194,6 +200,7 @@ pub fn discover_printers() -> Vec<PrinterDevice> {
     devices
 }
 
+#[cfg(windows)]
 fn extract_serial(path: &str) -> String {
     let parts: Vec<&str> = path.split('#').collect();
     if parts.len() >= 3 {
@@ -203,6 +210,7 @@ fn extract_serial(path: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn open_usb_device(path: &str) -> Result<OwnedHandle, String> {
     let wide = to_wide(path);
     let handle = unsafe {
@@ -223,6 +231,7 @@ fn open_usb_device(path: &str) -> Result<OwnedHandle, String> {
     Ok(OwnedHandle(handle))
 }
 
+#[cfg(windows)]
 fn overlapped_write(handle: &OwnedHandle, data: &[u8], timeout_ms: u32) -> Result<usize, String> {
     let evt = unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
     if evt.is_null() {
@@ -269,6 +278,7 @@ fn overlapped_write(handle: &OwnedHandle, data: &[u8], timeout_ms: u32) -> Resul
     Ok(written as usize)
 }
 
+#[cfg(windows)]
 fn overlapped_read_all(
     handle: &OwnedHandle,
     first_timeout_ms: u32,
@@ -341,11 +351,13 @@ fn overlapped_read_all(
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(windows)]
 pub fn send_zpl(path: &str, zpl: &str) -> Result<usize, String> {
     let handle = open_usb_device(path)?;
     overlapped_write(&handle, zpl.as_bytes(), 3000)
 }
 
+#[cfg(windows)]
 pub fn query_printer(path: &str) -> Result<PrinterStatus, String> {
     let handle = open_usb_device(path)?;
 
@@ -358,6 +370,169 @@ pub fn query_printer(path: &str) -> Result<PrinterStatus, String> {
     overlapped_write(&handle, b"^XA^HH^XZ", 1500)?;
     let hh = overlapped_read_all(&handle, 1000, 200);
 
+    Ok(parse_printer_responses(path, &hi, &hs, &hh))
+}
+
+#[cfg(target_os = "linux")]
+pub fn discover_printers() -> Vec<PrinterDevice> {
+    let mut devices = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/dev/usb") else {
+        return devices;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("lp") {
+            continue;
+        }
+        let dev_path = format!("/dev/usb/{name}");
+        let sys_base = format!("/sys/class/usbmisc/{name}/device/..");
+        let vendor = std::fs::read_to_string(format!("{sys_base}/idVendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let serial = std::fs::read_to_string(format!("{sys_base}/serial"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let is_zebra = vendor == "0a5f";
+        devices.push(PrinterDevice {
+            path: dev_path,
+            is_zebra,
+            serial,
+        });
+    }
+    devices.sort_by(|a, b| b.is_zebra.cmp(&a.is_zebra).then(a.path.cmp(&b.path)));
+    devices
+}
+
+#[cfg(target_os = "linux")]
+mod linux_usblp {
+    use std::ffi::{c_int, c_short, c_void, CString};
+    use std::time::{Duration, Instant};
+
+    const O_RDWR: c_int = 2;
+    const O_NONBLOCK: c_int = 0x800;
+    const POLLIN: c_short = 0x001;
+    const POLLOUT: c_short = 0x004;
+
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: c_short,
+        revents: c_short,
+    }
+
+    extern "C" {
+        fn open(path: *const std::ffi::c_char, flags: c_int) -> c_int;
+        fn close(fd: c_int) -> c_int;
+        fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+        fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+        fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
+    }
+
+    pub struct Fd(pub c_int);
+    impl Drop for Fd {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                unsafe {
+                    close(self.0);
+                }
+            }
+        }
+    }
+
+    pub fn open_lp(path: &str) -> Result<Fd, String> {
+        let cpath = CString::new(path).map_err(|_| "Invalid device path".to_string())?;
+        let fd = unsafe { open(cpath.as_ptr(), O_RDWR | O_NONBLOCK) };
+        if fd < 0 {
+            return Err(format!(
+                "Could not open {path}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Fd(fd))
+    }
+
+    pub fn write_all(fd: &Fd, data: &[u8], timeout_ms: u64) -> Result<usize, String> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut off = 0;
+        while off < data.len() {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("Timed out writing to USB printer".to_string());
+            }
+            let mut pfd = PollFd {
+                fd: fd.0,
+                events: POLLOUT,
+                revents: 0,
+            };
+            let pr = unsafe { poll(&mut pfd, 1, rem.as_millis().min(500) as c_int) };
+            if pr <= 0 {
+                continue;
+            }
+            let n = unsafe {
+                write(
+                    fd.0,
+                    data[off..].as_ptr() as *const c_void,
+                    data.len() - off,
+                )
+            };
+            if n > 0 {
+                off += n as usize;
+            } else if n < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::WouldBlock
+                    && err.kind() != std::io::ErrorKind::Interrupted
+                {
+                    return Err(format!("USB write failed: {err}"));
+                }
+            }
+        }
+        Ok(off)
+    }
+
+    pub fn read_all(fd: &Fd, first_ms: i32, idle_ms: i32) -> String {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let wait = if out.is_empty() { first_ms } else { idle_ms };
+            let mut pfd = PollFd {
+                fd: fd.0,
+                events: POLLIN,
+                revents: 0,
+            };
+            let pr = unsafe { poll(&mut pfd, 1, wait) };
+            if pr <= 0 {
+                break;
+            }
+            let n = unsafe { read(fd.0, buf.as_mut_ptr() as *mut c_void, buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+            if out.len() >= 16384 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn send_zpl(path: &str, zpl: &str) -> Result<usize, String> {
+    let fd = linux_usblp::open_lp(path)?;
+    linux_usblp::write_all(&fd, zpl.as_bytes(), 3000)
+}
+
+#[cfg(target_os = "linux")]
+pub fn query_printer(path: &str) -> Result<PrinterStatus, String> {
+    let fd = linux_usblp::open_lp(path)?;
+    linux_usblp::write_all(&fd, b"~HI", 1500)?;
+    let hi = linux_usblp::read_all(&fd, 800, 150);
+    linux_usblp::write_all(&fd, b"~HS", 1500)?;
+    let hs = linux_usblp::read_all(&fd, 800, 150);
+    linux_usblp::write_all(&fd, b"^XA^HH^XZ", 1500)?;
+    let hh = linux_usblp::read_all(&fd, 1000, 200);
     Ok(parse_printer_responses(path, &hi, &hs, &hh))
 }
 

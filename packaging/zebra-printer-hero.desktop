@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Zebra Printer Hero
+Comment=Print address labels directly to USB Zebra ZPL and ORGBRO X3 thermal printers
+Exec=/usr/bin/zebra-printer-hero
+Icon=zebra-printer-hero
+Terminal=false
+Type=Application
+Categories=Utility;Office;Printing;
+Keywords=zebra;zpl;orgbro;label;printer;shipping;address;

@@ -1,4 +1,5 @@
 /target/
+/release/
 /ZebraPrinterHero.exe
 *.pdb
 *.log

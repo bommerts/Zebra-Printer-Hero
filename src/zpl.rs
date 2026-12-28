@@ -1,7 +1,13 @@
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::mem;
+#[cfg(windows)]
 use std::ptr;
 
+#[cfg(target_os = "linux")]
+use crate::linux_gtk::*;
+#[cfg(windows)]
 use crate::win32::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,48 +304,118 @@ fn estimate_zpl0_line_width(text: &str, font_w: i32) -> i32 {
     (units * font_w as f32).ceil() as i32
 }
 
-/// Measures actual pixel width of a line using Win32 GDI for Windows TrueType fonts.
-fn measure_gdi_line_width(
+struct TextMeasurer {
+    #[cfg(windows)]
     hdc: HDC,
-    text: &str,
-    family: FontFamily,
-    font_h: i32,
-    bold: bool,
-    italic: bool,
-) -> i32 {
-    if text.is_empty() {
-        return 0;
+    #[cfg(target_os = "linux")]
+    surface: *mut std::ffi::c_void,
+    #[cfg(target_os = "linux")]
+    cr: *mut std::ffi::c_void,
+}
+
+impl TextMeasurer {
+    fn new(needed: bool) -> Option<Self> {
+        if !needed {
+            return None;
+        }
+        #[cfg(windows)]
+        unsafe {
+            let screen = GetDC(ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            ReleaseDC(ptr::null_mut(), screen);
+            if dc.is_null() {
+                None
+            } else {
+                Some(Self { hdc: dc })
+            }
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let surface = cairo_image_surface_create(CAIRO_FORMAT_A8, 8, 8);
+            if surface.is_null() {
+                return None;
+            }
+            let cr = cairo_create(surface);
+            if cr.is_null() {
+                cairo_surface_destroy(surface);
+                return None;
+            }
+            Some(Self { surface, cr })
+        }
     }
-    unsafe {
-        let face = to_wide(family.win32_face_name());
-        let hfont = CreateFontW(
-            -font_h,
-            0,
-            0,
-            0,
-            if bold { FW_BOLD } else { FW_NORMAL },
-            if italic { 1 } else { 0 },
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            DEFAULT_PITCH,
-            face.as_ptr(),
-        );
-        let old = SelectObject(hdc, hfont);
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut sz = SIZE::default();
-        GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
-        SelectObject(hdc, old);
-        DeleteObject(hfont);
-        sz.cx.max(0)
+
+    fn measure(&self, text: &str, family: FontFamily, font_h: i32, bold: bool, italic: bool) -> i32 {
+        if text.is_empty() {
+            return 0;
+        }
+        #[cfg(windows)]
+        unsafe {
+            let face = to_wide(family.win32_face_name());
+            let hfont = CreateFontW(
+                -font_h,
+                0,
+                0,
+                0,
+                if bold { FW_BOLD } else { FW_NORMAL },
+                if italic { 1 } else { 0 },
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY,
+                DEFAULT_PITCH,
+                face.as_ptr(),
+            );
+            let old = SelectObject(self.hdc, hfont);
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let mut sz = SIZE::default();
+            GetTextExtentPoint32W(self.hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+            SelectObject(self.hdc, old);
+            DeleteObject(hfont);
+            sz.cx.max(0)
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let layout = pango_cairo_create_layout(self.cr);
+            let fstr = cstr(&pango_font_string(family.win32_face_name(), bold, italic));
+            let desc = pango_font_description_from_string(fstr.as_ptr());
+            pango_font_description_set_absolute_size(desc, (font_h as f64) * (PANGO_SCALE as f64));
+            pango_layout_set_font_description(layout, desc);
+            let ctext = cstr(text);
+            pango_layout_set_text(layout, ctext.as_ptr(), -1);
+            let mut w = 0;
+            let mut h = 0;
+            pango_layout_get_pixel_size(layout, &mut w, &mut h);
+            pango_font_description_free(desc);
+            g_object_unref(layout);
+            w.max(0)
+        }
+    }
+}
+
+impl Drop for TextMeasurer {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            if !self.hdc.is_null() {
+                DeleteDC(self.hdc);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            if !self.cr.is_null() {
+                cairo_destroy(self.cr);
+            }
+            if !self.surface.is_null() {
+                cairo_surface_destroy(self.surface);
+            }
+        }
     }
 }
 
 fn measure_line_width(
-    hdc: Option<HDC>,
+    measurer: Option<&TextMeasurer>,
     text: &str,
     family: FontFamily,
     font_h: i32,
@@ -349,8 +425,8 @@ fn measure_line_width(
 ) -> i32 {
     if family.is_native_zpl() {
         estimate_zpl0_line_width(text, font_w)
-    } else if let Some(dc) = hdc {
-        measure_gdi_line_width(dc, text, family, font_h, bold, italic)
+    } else if let Some(m) = measurer {
+        m.measure(text, family, font_h, bold, italic)
     } else {
         estimate_zpl0_line_width(text, font_h)
     }
@@ -402,17 +478,9 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
     let margin_y = ((visual_h as f32) * 0.065).round().clamp(24.0, 64.0) as i32;
     let usable_w = (visual_w - 2 * margin_x).max(60);
 
-    // Create a temporary screen memory DC for exact TrueType text measurement
-    let measure_dc = if req.font_family.is_native_zpl() {
-        None
-    } else {
-        unsafe {
-            let screen = GetDC(ptr::null_mut());
-            let dc = CreateCompatibleDC(screen);
-            ReleaseDC(ptr::null_mut(), screen);
-            if dc.is_null() { None } else { Some(dc) }
-        }
-    };
+    // Create a temporary text measurement context for exact TrueType text widths
+    let measurer = TextMeasurer::new(!req.font_family.is_native_zpl());
+    let measure_ref = measurer.as_ref();
 
     let mut lines = Vec::new();
     let mut divider = None;
@@ -432,7 +500,7 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
                 .iter()
                 .map(|l| {
                     measure_line_width(
-                        measure_dc,
+                        measure_ref,
                         l,
                         req.font_family,
                         ret_h,
@@ -453,7 +521,7 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
         let mut y = margin_y;
         for line in &return_lines {
             let est_width = measure_line_width(
-                measure_dc,
+                measure_ref,
                 line,
                 req.font_family,
                 ret_h,
@@ -505,7 +573,7 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
                 .iter()
                 .map(|l| {
                     measure_line_width(
-                        measure_dc,
+                        measure_ref,
                         l,
                         req.font_family,
                         font_h,
@@ -531,7 +599,7 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
             .iter()
             .map(|l| {
                 measure_line_width(
-                    measure_dc,
+                    measure_ref,
                     l,
                     req.font_family,
                     font_h,
@@ -547,7 +615,7 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
 
         for (i, line) in recip_lines.iter().enumerate() {
             let est_width = measure_line_width(
-                measure_dc,
+                measure_ref,
                 line,
                 req.font_family,
                 font_h,
@@ -572,11 +640,7 @@ pub fn build_layout(req: &LabelRequest) -> LabelLayout {
         }
     }
 
-    if let Some(dc) = measure_dc {
-        unsafe {
-            DeleteDC(dc);
-        }
-    }
+    drop(measurer);
 
     LabelLayout {
         dpi,
@@ -728,6 +792,7 @@ fn render_bitmap_zpl(layout: &LabelLayout, copies: u32) -> String {
     zpl
 }
 
+#[cfg(windows)]
 pub fn render_layout_monochrome(layout: &LabelLayout, vw: i32, vh: i32) -> Vec<u8> {
     let mut out = vec![0u8; (vw * vh) as usize];
     unsafe {
@@ -823,6 +888,76 @@ pub fn render_layout_monochrome(layout: &LabelLayout, vw: i32, vh: i32) -> Vec<u
         }
         DeleteDC(dc);
         ReleaseDC(ptr::null_mut(), screen);
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+pub fn render_layout_monochrome(layout: &LabelLayout, vw: i32, vh: i32) -> Vec<u8> {
+    let mut out = vec![0u8; (vw * vh) as usize];
+    unsafe {
+        let surface = cairo_image_surface_create(CAIRO_FORMAT_A8, vw, vh);
+        if surface.is_null() {
+            return out;
+        }
+        let cr = cairo_create(surface);
+        if cr.is_null() {
+            cairo_surface_destroy(surface);
+            return out;
+        }
+
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 1.0);
+
+        if let Some(div) = &layout.divider {
+            cairo_rectangle(
+                cr,
+                div.vx as f64,
+                div.vy as f64,
+                div.length as f64,
+                div.thickness as f64,
+            );
+            cairo_fill(cr);
+        }
+
+        let pango_layout = pango_cairo_create_layout(cr);
+        let bold = layout.font_family.is_native_zpl() || layout.font_bold;
+        let italic = !layout.font_family.is_native_zpl() && layout.font_italic;
+        let family_str = pango_font_string(layout.font_family.win32_face_name(), bold, italic);
+        let c_family = cstr(&family_str);
+
+        for line in &layout.lines {
+            let desc = pango_font_description_from_string(c_family.as_ptr());
+            pango_font_description_set_absolute_size(
+                desc,
+                (line.font_h as f64) * (PANGO_SCALE as f64),
+            );
+            pango_layout_set_font_description(pango_layout, desc);
+            let ctext = cstr(&line.text);
+            pango_layout_set_text(pango_layout, ctext.as_ptr(), -1);
+            cairo_move_to(cr, line.vx as f64, line.vy as f64);
+            pango_cairo_show_layout(cr, pango_layout);
+            pango_font_description_free(desc);
+        }
+
+        cairo_surface_flush(surface);
+        let data = cairo_image_surface_get_data(surface);
+        let stride = cairo_image_surface_get_stride(surface) as usize;
+        if !data.is_null() && stride >= vw as usize {
+            let slice = std::slice::from_raw_parts(data, stride * vh as usize);
+            for y in 0..vh as usize {
+                let row = &slice[y * stride..y * stride + vw as usize];
+                let dst = &mut out[y * vw as usize..(y + 1) * vw as usize];
+                for x in 0..vw as usize {
+                    if row[x] >= 90 {
+                        dst[x] = 1;
+                    }
+                }
+            }
+        }
+
+        g_object_unref(pango_layout);
+        cairo_destroy(cr);
+        cairo_surface_destroy(surface);
     }
     out
 }

@@ -1866,7 +1866,7 @@ pub fn run() {
         };
         RegisterClassExW(&wc);
 
-        let title = to_wide("Zebra Printer Hero");
+        let title = to_wide(&format!("Zebra Printer Hero {}", env!("CARGO_PKG_VERSION")));
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),

@@ -1,14 +1,19 @@
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::mem;
+#[cfg(windows)]
 use std::ptr;
 use std::thread;
 use std::time::Duration;
 
 use crate::usb::{PrinterKind, PrinterStatus};
+#[cfg(windows)]
 use crate::win32::*;
 use crate::zpl::{render_layout_monochrome, rotate_90_cw, LabelLayout, Orientation};
 
 /// GUID_DEVINTERFACE_COMPORT: {86E0D1E0-8089-11D0-9CE4-08003E301F73}
+#[cfg(windows)]
 const GUID_DEVINTERFACE_COMPORT: GUID = GUID {
     data1: 0x86E0_D1E0,
     data2: 0x8089,
@@ -31,6 +36,7 @@ pub struct OrgbroDevice {
 }
 
 /// Discovers attached ORGBRO USB CDC serial printers (YICHIP FS USB, VID_0483&PID_5720).
+#[cfg(windows)]
 pub fn discover_orgbro_printers() -> Vec<OrgbroDevice> {
     let mut devices = Vec::new();
     unsafe {
@@ -129,6 +135,7 @@ pub fn yk_frame(cmd: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+#[cfg(windows)]
 fn open_serial(path: &str) -> Result<OwnedHandle, String> {
     let wide = to_wide(path);
     let handle = unsafe {
@@ -177,6 +184,7 @@ fn open_serial(path: &str) -> Result<OwnedHandle, String> {
     Ok(guard)
 }
 
+#[cfg(windows)]
 fn write_all_serial(handle: &OwnedHandle, data: &[u8]) -> Result<(), String> {
     let mut offset = 0;
     while offset < data.len() {
@@ -202,6 +210,7 @@ fn write_all_serial(handle: &OwnedHandle, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn read_available_serial(handle: &OwnedHandle) -> Vec<u8> {
     let mut buf = [0u8; 2048];
     let mut read_bytes = 0u32;
@@ -219,6 +228,191 @@ fn read_available_serial(handle: &OwnedHandle) -> Vec<u8> {
     } else {
         Vec::new()
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn discover_orgbro_printers() -> Vec<OrgbroDevice> {
+    let mut devices = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/class/tty") else {
+        return devices;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("ttyACM") {
+            continue;
+        }
+        let base = format!("/sys/class/tty/{name}/device/..");
+        let vid = std::fs::read_to_string(format!("{base}/idVendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let pid = std::fs::read_to_string(format!("{base}/idProduct"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if vid == "0483" && pid == "5720" {
+            let serial = std::fs::read_to_string(format!("{base}/serial"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            devices.push(OrgbroDevice {
+                path: format!("/dev/{name}"),
+                serial,
+            });
+        }
+    }
+    devices.sort_by(|a, b| a.path.cmp(&b.path));
+    devices
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxSerial(std::ffi::c_int);
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxSerial {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            unsafe {
+                linux_tty::close(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_tty {
+    use std::ffi::{c_char, c_int, c_short, c_uint, c_void};
+
+    pub const O_RDWR: c_int = 2;
+    pub const O_NOCTTY: c_int = 0x100;
+    pub const O_NONBLOCK: c_int = 0x800;
+    pub const TCSANOW: c_int = 0;
+    pub const B115200: c_uint = 0x1002;
+    pub const POLLIN: c_short = 0x001;
+    pub const POLLOUT: c_short = 0x004;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Termios {
+        pub c_iflag: u32,
+        pub c_oflag: u32,
+        pub c_cflag: u32,
+        pub c_lflag: u32,
+        pub c_line: u8,
+        pub c_cc: [u8; 32],
+        pub c_ispeed: u32,
+        pub c_ospeed: u32,
+    }
+
+    #[repr(C)]
+    pub struct PollFd {
+        pub fd: c_int,
+        pub events: c_short,
+        pub revents: c_short,
+    }
+
+    extern "C" {
+        pub fn open(path: *const c_char, flags: c_int) -> c_int;
+        pub fn close(fd: c_int) -> c_int;
+        pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+        pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+        pub fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
+        pub fn tcgetattr(fd: c_int, termios_p: *mut Termios) -> c_int;
+        pub fn tcsetattr(fd: c_int, optional_actions: c_int, termios_p: *const Termios) -> c_int;
+        pub fn cfmakeraw(termios_p: *mut Termios);
+        pub fn cfsetspeed(termios_p: *mut Termios, speed: c_uint) -> c_int;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_serial(path: &str) -> Result<LinuxSerial, String> {
+    let cpath = std::ffi::CString::new(path).map_err(|_| "Invalid serial path".to_string())?;
+    let fd = unsafe {
+        linux_tty::open(
+            cpath.as_ptr(),
+            linux_tty::O_RDWR | linux_tty::O_NOCTTY | linux_tty::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "Could not open ORGBRO serial port {path}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let guard = LinuxSerial(fd);
+    unsafe {
+        let mut tio: linux_tty::Termios = std::mem::zeroed();
+        if linux_tty::tcgetattr(guard.0, &mut tio) == 0 {
+            linux_tty::cfmakeraw(&mut tio);
+            linux_tty::cfsetspeed(&mut tio, linux_tty::B115200);
+            linux_tty::tcsetattr(guard.0, linux_tty::TCSANOW, &tio);
+        }
+    }
+    Ok(guard)
+}
+
+#[cfg(target_os = "linux")]
+fn write_all_serial(handle: &LinuxSerial, data: &[u8]) -> Result<(), String> {
+    let mut off = 0;
+    while off < data.len() {
+        let mut pfd = linux_tty::PollFd {
+            fd: handle.0,
+            events: linux_tty::POLLOUT,
+            revents: 0,
+        };
+        let pr = unsafe { linux_tty::poll(&mut pfd, 1, 2000) };
+        if pr <= 0 {
+            return Err("ORGBRO serial write timed out".to_string());
+        }
+        let n = unsafe {
+            linux_tty::write(
+                handle.0,
+                data[off..].as_ptr() as *const std::ffi::c_void,
+                data.len() - off,
+            )
+        };
+        if n > 0 {
+            off += n as usize;
+        } else if n < 0 {
+            return Err(format!(
+                "ORGBRO serial write failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_available_serial(handle: &LinuxSerial) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 2048];
+    loop {
+        let mut pfd = linux_tty::PollFd {
+            fd: handle.0,
+            events: linux_tty::POLLIN,
+            revents: 0,
+        };
+        let pr = unsafe { linux_tty::poll(&mut pfd, 1, 150) };
+        if pr <= 0 {
+            break;
+        }
+        let n = unsafe {
+            linux_tty::read(
+                handle.0,
+                buf.as_mut_ptr() as *mut std::ffi::c_void,
+                buf.len(),
+            )
+        };
+        if n <= 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+        if out.len() >= 4096 {
+            break;
+        }
+    }
+    out
 }
 
 /// Parses a `64 F2 ...` device serial reply from ORGBRO `CMD 0x12`.

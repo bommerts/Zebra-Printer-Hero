@@ -253,6 +253,7 @@ fn sort_entries(list: &mut [AddressEntry]) {
     list.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
 }
 
+#[cfg(windows)]
 pub fn settings_path() -> Option<PathBuf> {
     let appdata = env::var_os("APPDATA")?;
     Some(
@@ -263,6 +264,27 @@ pub fn settings_path() -> Option<PathBuf> {
     )
 }
 
+#[cfg(not(windows))]
+pub fn settings_path() -> Option<PathBuf> {
+    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return Some(
+                PathBuf::from(xdg)
+                    .join("zebra-printer-hero")
+                    .join("settings.ini"),
+            );
+        }
+    }
+    let home = env::var_os("HOME")?;
+    Some(
+        PathBuf::from(home)
+            .join(".config")
+            .join("zebra-printer-hero")
+            .join("settings.ini"),
+    )
+}
+
+#[cfg(windows)]
 fn legacy_settings_path() -> Option<PathBuf> {
     let appdata = env::var_os("APPDATA")?;
     Some(
@@ -271,6 +293,11 @@ fn legacy_settings_path() -> Option<PathBuf> {
             .join("ZebraHero")
             .join("settings.ini"),
     )
+}
+
+#[cfg(not(windows))]
+fn legacy_settings_path() -> Option<PathBuf> {
+    None
 }
 
 pub fn load_settings() -> AppSettings {

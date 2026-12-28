@@ -23,14 +23,28 @@ A lightweight, native Windows app written in Rust for printing address labels di
 - `Ctrl+A`: Select all text in the active box
 - `F5`: Refresh USB printers
 
+## Installing
+
+Download the latest installers from [GitHub Releases](https://github.com/bommerts/Zebra-Printer-Hero/releases):
+
+- **Windows (x64)**: Run `ZebraPrinterHero-0.1.0-win-x64-Setup.exe` (no admin rights or printer drivers required).
+- **Debian / Ubuntu (amd64)**:
+  ```bash
+  sudo apt install ./zebra-printer-hero_0.1.0_amd64.deb
+  ```
+  Includes udev rules for non-root USB printing to Zebra ZPL and ORGBRO X3 printers, plus a desktop menu entry.
+
 ## Building
 
-Requires the Windows MSVC Rust toolchain (`x86_64-pc-windows-msvc`).
-
-```powershell
-cargo test
-cargo build --release
-Copy-Item target\release\ZebraPrinterHero.exe ZebraPrinterHero.exe -Force
-```
-
-Run `ZebraPrinterHero.exe` directly with your Zebra or ORGBRO printer connected via USB.
+- **Windows**: Requires the Windows MSVC Rust toolchain (`x86_64-pc-windows-msvc`).
+  ```powershell
+  cargo test
+  cargo build --release
+  Copy-Item target\release\ZebraPrinterHero.exe ZebraPrinterHero.exe -Force
+  ```
+- **Debian / Ubuntu**: Requires Rust and GTK 3 development libraries (`sudo apt install libgtk-3-dev libcairo2-dev libpango1.0-dev`).
+  ```bash
+  cargo test
+  cargo build --release
+  bash packaging/build-deb.sh 0.1.0 amd64 target/release/ZebraPrinterHero
+  ```
